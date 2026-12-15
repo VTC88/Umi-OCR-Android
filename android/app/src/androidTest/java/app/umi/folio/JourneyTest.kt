@@ -21,7 +21,8 @@ import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
-import android.widget.ListView
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.*
 import org.junit.Assert.*
@@ -76,16 +77,28 @@ class JourneyTest {
     }
 
     private fun readerList() =
-        find(activity.window.decorView) { it is ListView } as? ListView
+        find(activity.window.decorView) { it is RecyclerView } as? RecyclerView
 
     private fun dpOnDevice(value: Int) = (target.resources.displayMetrics.density * value).toInt()
 
     private data class VisibleRow(val index: Int, val top: Int)
 
     private fun visibleRow(): VisibleRow? {
-        val list = readerList() ?: return null
-        val first = list.getChildAt(0) ?: return null
-        return VisibleRow(list.firstVisiblePosition, first.top)
+        val layout = readerList()?.layoutManager as? LinearLayoutManager ?: return null
+        val index = layout.findFirstVisibleItemPosition()
+        val first = layout.findViewByPosition(index) ?: return null
+        return VisibleRow(index,layout.getDecoratedTop(first))
+    }
+
+    private fun readerSnapshot(): String {
+        val list = readerList()
+        val anchor = desk.leaf?.draftAnchor
+        return "mode=" + desk.leaf?.mode +
+            "; view=" + visibleRow() +
+            "; stored=" + anchor +
+            "; viewSize=" + list?.width + "x" + list?.height +
+            "; state=" + list?.scrollState +
+            "; scrollDown=" + list?.canScrollVertically(1)
     }
 
     /** Send a complete drag through the device input system, not a ListView setter. */
@@ -357,33 +370,55 @@ class JourneyTest {
             val list = readerList()
             val keyboardVisible = android.os.Build.VERSION.SDK_INT >= 30 &&
                 list?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
-            !keyboardVisible && list?.canScrollList(1) == true && visibleRow() == VisibleRow(0,0)
+            !keyboardVisible && list?.canScrollVertically(1) == true && visibleRow() == VisibleRow(0,0)
         }
+        val timeline = File(evidence,"reader-scroll.log")
+        val epoch = SystemClock.elapsedRealtime()
+        fun trace(stage: String, snapshot: String) {
+            timeline.appendText((SystemClock.elapsedRealtime()-epoch).toString() +
+                "ms " + stage + " " + snapshot + "\n")
+        }
+        ui { trace("before-swipe",readerSnapshot()) }
         swipeDraftUp()
-        waitFor("completed touch scroll") {
+        waitFor("completed idle touch scroll") {
             val row = visibleRow()
-            row != null && (row.index > 0 || row.top < -dpOnDevice(100))
+            row != null && (row.index > 0 || row.top < -dpOnDevice(100)) &&
+                readerList()?.scrollState == RecyclerView.SCROLL_STATE_IDLE
         }
-        inst.waitForIdleSync()
+        shot("09a-swiped")
         lateinit var before: VisibleRow
         ui {
             before = checkNotNull(visibleRow())
+            trace("before-switch",readerSnapshot())
             val anchor = checkNotNull(desk.leaf).draftAnchor
             assertEquals("stored anchor must reflect visible viewport",before,VisibleRow(anchor.row,anchor.top))
         }
-        shot("09a-swiped")
         tap("原图")
+        ui { trace("photo-open",readerSnapshot()) }
         tap("排版")
-        waitFor("actual restored reader viewport") {
-            val current = visibleRow()
-            current?.index == before.index && abs(current.top-before.top) <= 2
+        var previous = ""
+        try {
+            waitFor("actual restored reader viewport; expected $before") {
+                val current = visibleRow()
+                val snapshot = readerSnapshot()
+                if (previous != snapshot) {
+                    trace("restoring",snapshot)
+                    previous = snapshot
+                }
+                current?.index == before.index && abs(current.top-before.top) <= 2
+            }
+        } catch (failure: AssertionError) {
+            shot("09b-return-failed")
+            throw failure
         }
         inst.waitForIdleSync()
         var after: VisibleRow? = null
-        ui { after = visibleRow() }
+        ui {
+            after = visibleRow()
+            trace("final-after",readerSnapshot())
+        }
         assertEquals(before.index,after?.index)
         assertTrue("expected $before, got $after",abs(checkNotNull(after).top-before.top) <= 2)
-        File(evidence,"reader-scroll.log").writeText("system swipe: $before; reopened: $after\n")
         shot("09b-return")
         val bad = saveFixture("unreadable.png", "image/png") { it.write(byteArrayOf(1,2,3)) }
         ui { desk.start(listOf(sample,bad)) }

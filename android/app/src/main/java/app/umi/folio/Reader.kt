@@ -7,6 +7,8 @@ import android.view.*
 import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.core.widget.doAfterTextChanged
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 
 fun DeskActivity.reader(): View {
     val p = desk.leaf
@@ -252,17 +254,28 @@ private fun DeskActivity.editorial(p: Leaf): View {
             )
         }
     }
-    val list = ListView(this).apply {
-        divider = null
+    val anchor = when {
+        p.draft != null -> p.draftAnchor
+        p.smart -> p.smartAnchor
+        else -> p.rawAnchor
+    }
+    val saved = anchor.copy()
+    val layout = LinearLayoutManager(this)
+    val list = RecyclerView(this).apply {
+        layoutManager = layout
+        itemAnimator = null
         isVerticalScrollBarEnabled = true
         setBackgroundColor(ink.paper)
     }
-    list.adapter = object : BaseAdapter() {
-        override fun getCount() = pieces.size
-        override fun getItem(i: Int) = pieces[i]
-        override fun getItemId(i: Int) = i.toLong()
-        override fun getView(i: Int, reuse: View?, parent: ViewGroup): View = column().apply {
-            val part = pieces[i]
+    class PieceView(val shell: LinearLayout) : RecyclerView.ViewHolder(shell)
+    list.adapter = object : RecyclerView.Adapter<PieceView>() {
+        override fun getItemCount() = pieces.size
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int) =
+            PieceView(column().apply { layoutParams = RecyclerView.LayoutParams(MATCH, WRAP) })
+
+        override fun onBindViewHolder(holder: PieceView, position: Int) = with(holder.shell) {
+            removeAllViews()
+            val part = pieces[position]
             if (part.chapter != null) put(row().apply {
                 val index = part.chapter.toString().padStart(2,'0')
                 put(text(index, 11f, ink.green, true).apply { typeface = Typeface.MONOSPACE }, WRAP)
@@ -277,44 +290,20 @@ private fun DeskActivity.editorial(p: Leaf): View {
             })
         }
     }
-    val anchor = when {
-        p.draft != null -> p.draftAnchor
-        p.smart -> p.smartAnchor
-        else -> p.rawAnchor
+    // An explicit anchor belongs to the layout engine, not to list selection,
+    // focus, or when the first window draw happens. Negative offsets preserve
+    // a partially visible first item.
+    if (saved.row != 0 || saved.top != 0) {
+        layout.scrollToPositionWithOffset(saved.row.coerceIn(0,pieces.lastIndex),saved.top)
     }
-    val saved = anchor.copy()
-    var restoring = saved.row != 0 || saved.top != 0
-    fun record(view: AbsListView) {
-        val child = view.getChildAt(0) ?: return
-        anchor.row = view.firstVisiblePosition
-        anchor.top = child.top
-    }
-    list.setOnScrollListener(object : AbsListView.OnScrollListener {
-        override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
-        override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
-            if (!restoring) record(view)
+    list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+        override fun onScrolled(view: RecyclerView, dx: Int, dy: Int) {
+            val row = layout.findFirstVisibleItemPosition()
+            val first = layout.findViewByPosition(row) ?: return
+            anchor.row = row
+            anchor.top = layout.getDecoratedTop(first)
         }
     })
-    if (restoring) {
-        list.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-            override fun onPreDraw(): Boolean {
-                if (list.height == 0 || list.childCount == 0) return true
-                list.viewTreeObserver.removeOnPreDrawListener(this)
-                // Touch-mode ListView needs a real viewport before restoring. Do not
-                // publish/draw its transient first layout at the top of the draft.
-                list.setSelectionFromTop(saved.row.coerceIn(0, pieces.lastIndex), saved.top)
-                list.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
-                    override fun onPreDraw(): Boolean {
-                        list.viewTreeObserver.removeOnPreDrawListener(this)
-                        restoring = false
-                        record(list)
-                        return true
-                    }
-                })
-                return false
-            }
-        })
-    }
     stack.put(list, MATCH, 0, 1f, top = 8)
     return stack
 }
