@@ -85,4 +85,31 @@ class PaperTest {
         assertEquals("标题\nA\nB\nC\nD", r.raw)
         assertEquals("标题\n\nA B\n\nC D",r.smart)
     }
+
+    @Test fun manuscriptSlicesBoundRenderSizeWithoutLosingText() {
+        val draft = (1..160).joinToString("\n") { "第 $it 行  ·  本机校对" }
+        val parts = readingSlices(draft)
+        assertTrue(parts.size >= 10)
+        assertTrue(parts.all { it.count { c -> c == '\n' } <= 16 })
+        assertEquals(draft,parts.joinToString(""))
+        val longLine = "x".repeat(1299) + "𠮷" + "z".repeat(2500)
+        val slices = readingSlices(longLine)
+        assertEquals(longLine,slices.joinToString(""))
+        assertTrue(slices.all { it.length <= 1300 && !it.last().isHighSurrogate() })
+    }
+
+    @Test fun firstAndLastGlyphGeometryRecoverButFarInkDoesNot() {
+        val b = Box(40,20,100,60)
+        for ((paper,ink) in listOf(0xffffff to 0x102f30,0x101d1d to 0xeef5ef)) {
+            fun color(x: Int, y: Int): Int =
+                if (y in 24..55 && (x in 18..35 || x in 38..101 || x in 120..128)) ink else paper
+            val actual = recoverInkEdges(b,160,90,pixel = ::color)
+            assertEquals(Box(18,20,102,60),actual)
+            assertTrue(actual.includes(22f,35f))
+            assertFalse(actual.includes(11f,35f))
+            val protected = recoverInkEdges(b,160,90,27,99,pixel = ::color)
+            assertEquals(Box(27,20,100,60),protected)
+        }
+    }
+
 }

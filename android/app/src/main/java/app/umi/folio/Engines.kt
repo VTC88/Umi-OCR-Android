@@ -44,9 +44,19 @@ class BundledText : OcrEngine {
             val response = Tasks.await(client.process(InputImage.fromBitmap(image, 0)))
             return response.textBlocks.flatMap { block ->
                 block.lines.mapNotNull {
-                    val b = it.boundingBox ?: return@mapNotNull null
+                    val b = it.boundingBox?.let(::Rect) ?: return@mapNotNull null
                     if (it.text.isBlank() || b.isEmpty) return@mapNotNull null
-                    Line(it.text.trim(), Box(b.left, b.top, b.right, b.bottom))
+                    // SDK line and sub-line bounds can disagree. Keep the public
+                    // text's full element/symbol extent before correcting clipped ink.
+                    for (element in it.elements) {
+                        element.boundingBox?.let { extent -> b.union(extent) }
+                        element.symbols.forEach { symbol ->
+                            symbol.boundingBox?.let { extent -> b.union(extent) }
+                        }
+                    }
+                    val box = Box(b.left,b.top,b.right,b.bottom).clip(Box(0,0,image.width,image.height))
+                    if (!box.valid()) return@mapNotNull null
+                    Line(it.text.trim(),box)
                 }
             }
         } catch (_: LinkageError) {
@@ -71,8 +81,33 @@ fun readPage(
         val tile = source.decode(bounds, sample)
         try {
             guard()
-            val lines = engine.read(tile, latin)
+            val input = engine.read(tile, latin)
             guard()
+            val limit = Box(0,0,tile.width,tile.height)
+            val within = input.mapNotNull {
+                val box = it.box.clip(limit)
+                if (box.valid()) it.copy(box = box) else null
+            }.sortedBy { it.box.t }
+            val lines = within.mapIndexed { i, line ->
+                if (i % 16 == 0) guard()
+                val b = line.box
+                var left = 0
+                var right = tile.width
+                // Only boxes near the same baseline can limit edge recovery.
+                for (j in i-1 downTo 0) {
+                    val n = within[j].box
+                    if (b.t - n.t > maxOf(150,b.h*2)) break
+                    if (n.b > b.t && n.r <= b.l) left = maxOf(left,(n.r+b.l)/2)
+                    if (n.b > b.t && n.l >= b.r) right = minOf(right,(n.l+b.r)/2)
+                }
+                for (j in i+1 until within.size) {
+                    val n = within[j].box
+                    if (n.t >= b.b) break
+                    if (n.r <= b.l) left = maxOf(left,(n.r+b.l)/2)
+                    if (n.l >= b.r) right = minOf(right,(n.l+b.r)/2)
+                }
+                line.copy(box = recoverInkEdges(b,tile.width,tile.height,left,right,tile::getPixel))
+            }
             fun x(n: Int) = bounds.l + (n.toDouble() * bounds.w / tile.width).roundToInt()
             fun y(n: Int) = bounds.t + (n.toDouble() * bounds.h / tile.height).roundToInt()
             seam.add(lines.mapNotNull { row ->

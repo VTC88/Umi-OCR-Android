@@ -99,22 +99,38 @@ grep -Eq '^Status: ok[[:space:]]*$' proof/first-launch.log
 sleep 2
 adb exec-out screencap -p > proof/00-launch.png
 run() {
-  local name="$1" testclass="$2"
+  local name="$1" testclass="$2" expected="$3"
   adb shell am instrument -w -e class "app.umi.folio.$testclass" \
-    app.umi.folio.test/androidx.test.runner.AndroidJUnitRunner |& tee "proof/$name.log"
-  grep -Eq 'OK \([1-9][0-9]* tests?\)' "proof/$name.log"
+    app.umi.folio.test/androidx.test.runner.AndroidJUnitRunner |& tee "proof/$name.log" || return "$?"
+  grep -Eq "^OK \\($expected tests?\\)[[:space:]]*$" "proof/$name.log"
 }
-run offline 'JourneyTest#offline'
-run barriers 'BarriersTest'
+failed=0
+check_run() {
+  if run "$@"; then
+    printf '%s PASS\n' "$1" | tee -a proof/device-gates.log
+  else
+    local rc=$?
+    printf '%s FAILED (exit %s)\n' "$1" "$rc" | tee -a proof/device-gates.log >&2
+    failed=1
+  fi
+}
+check_run offline 'JourneyTest#offline' 1
+check_run barriers 'BarriersTest' 3
 adb shell cmd uimode night yes
 sleep 1
-run night 'JourneyTest#night'
+check_run night 'JourneyTest#night' 1
 adb shell cmd uimode night no
 adb shell wm size 720x1440
 adb shell wm density 360
 adb shell settings put system font_scale 1.25
 sleep 2
-run narrow 'JourneyTest#narrow'
-for name in 01-home 03-selected 04-type 06-crop 10-recover 12-dark 15-narrow-reader; do
-  adb shell "run-as app.umi.folio test -s cache/proof/$name.png"
+check_run narrow 'JourneyTest#narrow' 1
+for name in 01-home 03-selected 03b-system-copy 04-type 05-lines 06-crop \
+    07a-tall-bottom 07b-tall-top 09a-swiped 09b-return 10-recover \
+    11-dark-home 12-dark 13-dark-type 14-narrow 15-narrow-reader; do
+  if ! adb shell "run-as app.umi.folio test -s cache/proof/$name.png"; then
+    printf 'required screen %s missing\n' "$name" | tee -a proof/device-gates.log >&2
+    failed=1
+  fi
 done
+exit "$failed"

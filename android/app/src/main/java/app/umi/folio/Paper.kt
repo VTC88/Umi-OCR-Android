@@ -205,6 +205,77 @@ object Reflow {
     }
 }
 
+/**
+ * Recover an OCR box that starts/ends inside its first/last glyph.
+ * Only follow nearby ink on a consistently colored background and the same
+ * baseline, never expand through larger whitespace or into another row's box.
+ */
+fun recoverInkEdges(
+    box: Box, width: Int, height: Int, leftLimit: Int = 0, rightLimit: Int = width,
+    pixel: (Int, Int) -> Int
+): Box {
+    if (box.h < 10 || box.t < 2 || box.b > height - 2) return box
+    val reach = min(64, box.h * 3 / 4)
+    val maxGap = (box.h / 8).coerceIn(2, 10)
+    val step = max(1, box.h / 48)
+    fun colorDistance(a: Int, b: Int) = maxOf(
+        abs((a shr 16 and 255) - (b shr 16 and 255)),
+        abs((a shr 8 and 255) - (b shr 8 and 255)),
+        abs((a and 255) - (b and 255))
+    )
+    fun explore(edge: Int, limit: Int, direction: Int): Int {
+        var x = if (direction < 0) edge - 1 else edge
+        var best = edge
+        var gap = 0
+        val reference = pixel(x.coerceIn(0, width-1), box.t-2)
+        while (if (direction < 0) x >= limit else x < limit) {
+            // If the border changes color, stop before a colored bubble, box,
+            // photo or separate mixed-background label.
+            if (colorDistance(reference,pixel(x,box.t-2)) > 27 ||
+                colorDistance(reference,pixel(x,box.b+1)) > 27) break
+            var marks = 0
+            for (y in box.t+1 until box.b-1 step step) {
+                if (colorDistance(reference,pixel(x,y)) >= 60) marks++
+            }
+            if (marks >= max(2,box.h / (step * 13))) {
+                best = if (direction < 0) x else x+1
+                gap = 0
+            } else if (++gap > maxGap) break
+            x += direction
+        }
+        return best
+    }
+    val left = maxOf(0,box.l-reach,leftLimit)
+    val right = minOf(width,box.r+reach,rightLimit)
+    return box.copy(l = explore(box.l,left,-1), r = explore(box.r,right,1))
+}
+
+/** Limit the size of a visible text-list child without changing export text. */
+fun readingSlices(text: String): List<String> {
+    if (text.isEmpty()) return listOf("")
+    return buildList {
+        var start = 0
+        while (start < text.length) {
+            var end = minOf(start + 1_300, text.length)
+            var lastBreak = -1
+            var lines = 0
+            for (i in start until end) {
+                if (text[i] == '\n') {
+                    lastBreak = i
+                    if (++lines == 16) {
+                        end = i + 1
+                        break
+                    }
+                }
+            }
+            if (end < text.length && lastBreak >= start + 600) end = lastBreak + 1
+            if (end < text.length && text[end-1].isHighSurrogate()) end--
+            add(text.substring(start, end))
+            start = end
+        }
+    }
+}
+
 data class Viewport(var zoom: Float = 1f, var x: Float = 0f, var y: Float = 0f) {
     fun sourceX(screen: Float, scale: Float, crop: Box) = (screen - x) / scale + crop.l
     fun sourceY(screen: Float, scale: Float, crop: Box) = (screen - y) / scale + crop.t

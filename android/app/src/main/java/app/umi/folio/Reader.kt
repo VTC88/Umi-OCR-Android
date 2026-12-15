@@ -240,20 +240,16 @@ private fun DeskActivity.editorial(p: Leaf): View {
         })
     }
     val natural = p.draft == null && p.smart
-    val paragraphs = (if (natural) p.body.split("\n\n") else listOf(p.body)).flatMap {
-        // Bound each measured row for long pages; never split a surrogate pair.
-        if (it.length <= 2600) listOf(it) else buildList {
-            var start = 0
-            while (start < it.length) {
-                var end = minOf(start+2600,it.length)
-                if (end < it.length) {
-                    val nl = it.lastIndexOf('\n',end-1)
-                    if (nl > start+1500) end = nl+1
-                    if (it[end-1].isHighSurrogate()) end--
-                }
-                add(it.substring(start,end))
-                start = end
-            }
+    val paragraphs = if (natural) p.body.split("\n\n") else listOf(p.body)
+    data class Piece(val body: String, val chapter: Int?, val heading: Boolean)
+    val pieces = paragraphs.flatMapIndexed { paragraphIndex, paragraph ->
+        val parts = readingSlices(paragraph)
+        parts.mapIndexed { i, value ->
+            Piece(
+                if (i < parts.lastIndex) value.removeSuffix("\n") else value,
+                if (i == 0 && natural && paragraphs.size > 1) paragraphIndex + 1 else null,
+                natural && paragraphIndex == 0 && paragraphs.size > 1 && paragraph.length in 1..28
+            )
         }
     }
     val list = ListView(this).apply {
@@ -262,22 +258,22 @@ private fun DeskActivity.editorial(p: Leaf): View {
         setBackgroundColor(ink.paper)
     }
     list.adapter = object : BaseAdapter() {
-        override fun getCount() = paragraphs.size
-        override fun getItem(i: Int) = paragraphs[i]
+        override fun getCount() = pieces.size
+        override fun getItem(i: Int) = pieces[i]
         override fun getItemId(i: Int) = i.toLong()
         override fun getView(i: Int, reuse: View?, parent: ViewGroup): View = column().apply {
-            val heading = natural && i == 0 && paragraphs.size > 1 && paragraphs[i].length in 1..28
-            val index = (i+1).toString().padStart(2,'0')
-            if (natural && paragraphs.size > 1) put(row().apply {
+            val part = pieces[i]
+            if (part.chapter != null) put(row().apply {
+                val index = part.chapter.toString().padStart(2,'0')
                 put(text(index, 11f, ink.green, true).apply { typeface = Typeface.MONOSPACE }, WRAP)
                 gap(8)
                 put(View(context).apply { setBackgroundColor(ink.tea) }, 0, dp(1), 1f)
             }, top = 8)
-            put(text(paragraphs[i].ifEmpty { "空白编辑稿" }, if (heading) 23f else 18f,
-                if (paragraphs[i].isEmpty()) ink.note else ink.type, heading).apply {
+            put(text(part.body.ifEmpty { "空白编辑稿" }, if (part.heading) 23f else 18f,
+                if (part.body.isEmpty()) ink.note else ink.type, part.heading).apply {
                 setLineSpacing(dp(6).toFloat(), 1f)
                 setTextIsSelectable(true)
-                pad(0, 12)
+                pad(0, if (natural) 12 else 4)
             })
         }
     }
@@ -286,15 +282,39 @@ private fun DeskActivity.editorial(p: Leaf): View {
         p.smart -> p.smartAnchor
         else -> p.rawAnchor
     }
-    list.setSelectionFromTop(anchor.row.coerceIn(0, paragraphs.lastIndex), anchor.top)
+    val saved = anchor.copy()
+    var restoring = saved.row != 0 || saved.top != 0
+    fun record(view: AbsListView) {
+        val child = view.getChildAt(0) ?: return
+        anchor.row = view.firstVisiblePosition
+        anchor.top = child.top
+    }
     list.setOnScrollListener(object : AbsListView.OnScrollListener {
         override fun onScrollStateChanged(view: AbsListView, state: Int) = Unit
         override fun onScroll(view: AbsListView, first: Int, visible: Int, total: Int) {
-            val child = view.getChildAt(0) ?: return
-            anchor.row = first
-            anchor.top = child.top
+            if (!restoring) record(view)
         }
     })
+    if (restoring) {
+        list.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (list.height == 0 || list.childCount == 0) return true
+                list.viewTreeObserver.removeOnPreDrawListener(this)
+                // Touch-mode ListView needs a real viewport before restoring. Do not
+                // publish/draw its transient first layout at the top of the draft.
+                list.setSelectionFromTop(saved.row.coerceIn(0, pieces.lastIndex), saved.top)
+                list.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        list.viewTreeObserver.removeOnPreDrawListener(this)
+                        restoring = false
+                        record(list)
+                        return true
+                    }
+                })
+                return false
+            }
+        })
+    }
     stack.put(list, MATCH, 0, 1f, top = 8)
     return stack
 }

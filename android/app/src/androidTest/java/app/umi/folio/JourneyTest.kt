@@ -8,13 +8,16 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Debug
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -70,6 +73,47 @@ class JourneyTest {
     private fun tap(name: String) = ui {
         val v = find(activity.window.decorView) { it.contentDescription?.toString() == name }
         checkNotNull(v) { "No control: $name" }.performClick()
+    }
+
+    private fun readerList() =
+        find(activity.window.decorView) { it is ListView } as? ListView
+
+    private fun dpOnDevice(value: Int) = (target.resources.displayMetrics.density * value).toInt()
+
+    private data class VisibleRow(val index: Int, val top: Int)
+
+    private fun visibleRow(): VisibleRow? {
+        val list = readerList() ?: return null
+        val first = list.getChildAt(0) ?: return null
+        return VisibleRow(list.firstVisiblePosition, first.top)
+    }
+
+    /** Send a complete drag through the device input system, not a ListView setter. */
+    private fun swipeDraftUp() {
+        val rect = Rect()
+        ui {
+            check(checkNotNull(readerList()).getGlobalVisibleRect(rect))
+            check(rect.height() > 200)
+        }
+        val x = rect.left + rect.width() * .41f
+        val start = rect.top + rect.height() * .84f
+        val end = rect.top + rect.height() * .26f
+        val down = SystemClock.uptimeMillis()
+        fun event(action: Int, y: Float) {
+            val e = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,x,y,0)
+            try {
+                e.source = InputDevice.SOURCE_TOUCHSCREEN
+                assertTrue("touch event $action rejected",inst.uiAutomation.injectInputEvent(e,true))
+            } finally { e.recycle() }
+        }
+        event(MotionEvent.ACTION_DOWN,start)
+        for (i in 1..22) {
+            SystemClock.sleep(18)
+            event(MotionEvent.ACTION_MOVE,start + (end-start)*i/22)
+        }
+        // Let the finger come to rest, so fling does not pollute the measured anchor.
+        SystemClock.sleep(145)
+        event(MotionEvent.ACTION_UP,end)
     }
 
     private fun saveFixture(name: String, type: String, write: (java.io.OutputStream) -> Unit): Uri {
@@ -158,26 +202,47 @@ class JourneyTest {
         shot("02-origin")
         val body = checkNotNull(desk.leaf).body.filterNot(Char::isWhitespace)
         assertTrue(body, body.contains("2026") && body.contains("识别") && body.contains("體"))
-        ui {
-            val surface = find(activity.window.decorView) { it is PageSurface } as PageSurface
-            val page = checkNotNull(desk.leaf)
-            val b = checkNotNull(page.reading).lines.first().box
-            val x = (b.l + b.r) / 2f * surface.width / 1080 + page.position.x
-            val y = b.cy.toFloat() * surface.width / 1080 + page.position.y
-            val now = SystemClock.uptimeMillis()
+        fun tapFixture(sourceX: Float, sourceY: Float) {
+            val loc = IntArray(2)
+            ui {
+                val surface = find(activity.window.decorView) { it is PageSurface } as PageSurface
+                val page = checkNotNull(desk.leaf)
+                surface.getLocationOnScreen(loc)
+                loc[0] += (sourceX * surface.width / 1080 + page.position.x).toInt()
+                loc[1] += (sourceY * surface.width / 1080 + page.position.y).toInt()
+            }
+            val down = SystemClock.uptimeMillis()
             for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
-                val e = MotionEvent.obtain(now,now+action*40L,action,x,y,0)
-                surface.dispatchTouchEvent(e)
-                e.recycle()
+                val e = MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,
+                    loc[0].toFloat(),loc[1].toFloat(),0)
+                try {
+                    e.source = InputDevice.SOURCE_TOUCHSCREEN
+                    assertTrue(inst.uiAutomation.injectInputEvent(e,true))
+                } finally { e.recycle() }
+                SystemClock.sleep(44)
             }
         }
-        waitFor("image hit") { desk.leaf?.picked?.size == 1 }
+        // Ground truth from picture(): stroked center-left of the first U, not
+        // derived from SDK geometry. Before the fix this is outside the OCR box.
+        tapFixture(91f,170f)
+        waitFor("first character touch selects its real line") { desk.leaf?.picked?.size == 1 }
+        val heading = checkNotNull(desk.leaf)
+        val selected = checkNotNull(heading.reading).lines[heading.picked.single()]
+        assertEquals("UMI2026",selected.text.filterNot(Char::isWhitespace))
+        assertTrue("first glyph outside geometry: " + selected.box, selected.box.includes(91f,170f))
+        File(evidence,"heading-geometry.log").writeText("touch source=(91,170); selected=" + selected +
+            "; blank touch checked at (55,170)\n")
         shot("03-selected")
         tap("复制所选原文 · 1 行")
         val copied = target.getSystemService(ClipboardManager::class.java)
             .primaryClip?.getItemAt(0)?.text?.toString()
         assertEquals(checkNotNull(desk.leaf).output, copied)
+        shot("03b-system-copy")
+        SystemClock.sleep(6500) // Allow SystemUI's clipboard preview to disappear on its own.
         tap("清除")
+        tapFixture(55f,170f)
+        SystemClock.sleep(400) // GestureDetector confirms a single tap after its double-tap interval.
+        assertTrue(checkNotNull(desk.leaf).picked.isEmpty())
         tap("排版")
         shot("04-type")
         tap("逐行选")
@@ -211,6 +276,7 @@ class JourneyTest {
         }
         waitFor("read QR") { !desk.qrBusy }
         assertEquals(message,desk.qrText)
+        SystemClock.sleep(2800) // Capture the later crop without the genuine QR Toast over it.
         tap("返回")
         val tall = picture(tall = true)
         ui { desk.start(listOf(tall), true) }
@@ -287,18 +353,37 @@ class JourneyTest {
         shot("09-long-edit")
         tap("完成")
         assertTrue(desk.leaf?.body.orEmpty().contains("第 160 行"))
-        ui {
-            val list = find(activity.window.decorView) { it is ListView } as ListView
-            list.setSelectionFromTop(0,-740)
+        waitFor("reader viewport after editor") {
+            val list = readerList()
+            val keyboardVisible = android.os.Build.VERSION.SDK_INT >= 30 &&
+                list?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
+            !keyboardVisible && list?.canScrollList(1) == true && visibleRow() == VisibleRow(0,0)
+        }
+        swipeDraftUp()
+        waitFor("completed touch scroll") {
+            val row = visibleRow()
+            row != null && (row.index > 0 || row.top < -dpOnDevice(100))
         }
         inst.waitForIdleSync()
-        val anchor = checkNotNull(desk.leaf).draftAnchor
-        val before = anchor.top
-        assertTrue("not scrolled: $before",before < -500)
+        lateinit var before: VisibleRow
+        ui {
+            before = checkNotNull(visibleRow())
+            val anchor = checkNotNull(desk.leaf).draftAnchor
+            assertEquals("stored anchor must reflect visible viewport",before,VisibleRow(anchor.row,anchor.top))
+        }
+        shot("09a-swiped")
         tap("原图")
         tap("排版")
+        waitFor("actual restored reader viewport") {
+            val current = visibleRow()
+            current?.index == before.index && abs(current.top-before.top) <= 2
+        }
         inst.waitForIdleSync()
-        assertTrue(abs(before-anchor.top) <= 2)
+        var after: VisibleRow? = null
+        ui { after = visibleRow() }
+        assertEquals(before.index,after?.index)
+        assertTrue("expected $before, got $after",abs(checkNotNull(after).top-before.top) <= 2)
+        File(evidence,"reader-scroll.log").writeText("system swipe: $before; reopened: $after\n")
         shot("09b-return")
         val bad = saveFixture("unreadable.png", "image/png") { it.write(byteArrayOf(1,2,3)) }
         ui { desk.start(listOf(sample,bad)) }
