@@ -1,3 +1,6 @@
+> **Android V2 · 取字台**　[使用、构建与离线边界](android/README.md) · [Debug APK 构建记录](https://github.com/VTC88/Umi-OCR-Android/actions/workflows/android-flagship.yml?query=branch%3Afeat%2Fandroid-v2-flagship)
+> 此分支的原生 Android 工程在 `android/`；下文为原始桌面版说明，桌面下载与特性不代表 Android 版。
+
 <p align="left">
     <span>
         <b>中文</b>

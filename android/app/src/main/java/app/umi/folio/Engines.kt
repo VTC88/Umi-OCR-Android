@@ -1,0 +1,124 @@
+package app.umi.folio
+
+import android.graphics.*
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.zxing.*
+import com.google.zxing.common.GlobalHistogramBinarizer
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import com.google.zxing.qrcode.QRCodeWriter
+import kotlin.math.roundToInt
+
+/** The UI never depends on SDK result types or a downloadable model. */
+interface OcrEngine {
+    fun warm()
+    fun read(image: Bitmap, latinOnly: Boolean): List<Line>
+}
+
+class BundledText : OcrEngine {
+    private val zh: TextRecognizer by lazy {
+        TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    }
+    private val latin: TextRecognizer by lazy {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
+    override fun warm() {
+        val seed = Bitmap.createBitmap(80, 48, Bitmap.Config.ARGB_8888)
+        try {
+            seed.eraseColor(Color.WHITE)
+            Canvas(seed).drawText("文", 14f, 34f, Paint().apply { textSize = 30f })
+            read(seed, false)
+        } finally { seed.recycle() }
+    }
+
+    override fun read(image: Bitmap, latinOnly: Boolean): List<Line> {
+        try {
+            // Worker is never interrupted. Cancellation is observed after SDK ownership ends.
+            val client = if (latinOnly) latin else zh
+            val response = Tasks.await(client.process(InputImage.fromBitmap(image, 0)))
+            return response.textBlocks.flatMap { block ->
+                block.lines.mapNotNull {
+                    val b = it.boundingBox ?: return@mapNotNull null
+                    if (it.text.isBlank() || b.isEmpty) return@mapNotNull null
+                    Line(it.text.trim(), Box(b.left, b.top, b.right, b.bottom))
+                }
+            }
+        } catch (_: LinkageError) {
+            throw InputProblem("设备无法加载离线模型，仍可使用二维码和记录")
+        } catch (_: Exception) {
+            throw InputProblem(if (latinOnly) "拉丁模型不可用，请检查设备兼容性"
+                else "离线识别失败，可尝试仅识别拉丁文字")
+        }
+    }
+}
+
+fun readPage(
+    engine: OcrEngine, source: Source, crop: Box, latin: Boolean, guard: Guard,
+    progress: (Int, Int) -> Unit
+): Reading {
+    val seam = Seam()
+    val parts = strips(crop, tileBudget)
+    var characters = 0
+    parts.forEachIndexed { index, (bounds, sample) ->
+        guard()
+        progress(index + 1, parts.size)
+        val tile = source.decode(bounds, sample)
+        try {
+            guard()
+            val lines = engine.read(tile, latin)
+            guard()
+            fun x(n: Int) = bounds.l + (n.toDouble() * bounds.w / tile.width).roundToInt()
+            fun y(n: Int) = bounds.t + (n.toDouble() * bounds.h / tile.height).roundToInt()
+            seam.add(lines.mapNotNull { row ->
+                characters += row.text.length
+                if (characters > MAX_PAGE_TEXT || seam.lines.size > 15_000) {
+                    throw InputProblem("此页文字过多，请分段识别")
+                }
+                val b = row.box
+                val coord = Box(x(b.l), y(b.t), x(b.r), y(b.b)).clip(bounds)
+                if (!coord.valid()) return@mapNotNull null
+                Line(row.text, coord, (index > 0 && b.t <= 5) ||
+                    (index < parts.lastIndex && b.b >= tile.height - 5))
+            })
+        } finally { tile.recycle() }
+    }
+    return Reflow.build(seam.lines).copy(conflicts = seam.conflicts.toList())
+}
+
+object Qr {
+    fun find(bitmap: Bitmap): String {
+        val w = bitmap.width
+        val h = bitmap.height
+        val colors = IntArray(w * h)
+        bitmap.getPixels(colors, 0, w, 0, 0, w, h)
+        val source = RGBLuminanceSource(w, h, colors)
+        for (plane in listOf(source, source.invert())) {
+            for (converter in listOf(HybridBinarizer(plane), GlobalHistogramBinarizer(plane))) {
+                try {
+                    return QRCodeReader().decode(
+                        BinaryBitmap(converter), mapOf(DecodeHintType.TRY_HARDER to true)
+                    ).text
+                } catch (_: ReaderException) { /* try another binarization */ }
+            }
+        }
+        throw InputProblem("没有找到二维码，请换一张清楚的图片")
+    }
+
+    fun make(text: String): Bitmap {
+        if (text.isBlank() || text.toByteArray().size > 2000) {
+            throw InputProblem("请输入 1 至 2000 字节的内容")
+        }
+        val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 800, 800,
+            mapOf(EncodeHintType.CHARACTER_SET to "UTF-8", EncodeHintType.MARGIN to 4))
+        val pixels = IntArray(m.width * m.height) {
+            if (m[it % m.width, it / m.width]) Color.BLACK else Color.WHITE
+        }
+        return Bitmap.createBitmap(pixels, m.width, m.height, Bitmap.Config.ARGB_8888)
+    }
+}

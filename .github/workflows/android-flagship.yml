@@ -1,0 +1,64 @@
+name: Umi Android flagship
+on:
+  push:
+    branches: [feat/android-v2-flagship]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        working-directory: android
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Verify wrapper and Android CLI
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          git rev-parse HEAD | tee proof/head.log
+          echo '2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar' | sha256sum -c -
+          curl --fail --retry 3 -L https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/tools.zip"
+          echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/tools.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/tools.zip" -d "$RUNNER_TEMP/folio-cli"
+          cli="$RUNNER_TEMP/folio-cli/cmdline-tools/bin"
+          echo "$cli" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          "$cli/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-35" "platform-tools" "build-tools;35.0.0"
+      - name: Unit tests, APK, lint and test APK
+        run: |
+          set -euo pipefail
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lintDebug --stacktrace --console=plain |& tee proof/build.log
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath --console=plain |& tee proof/dependencies.log
+          bash ci/package.sh
+      - name: Installable debug build
+        uses: actions/upload-artifact@v4
+        with:
+          name: Umi-OCR-Android-debug-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Offline AOSP smoke and screenshots
+        timeout-minutes: 22
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+          bash ci/device.sh
+      - name: Evidence and failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-${{ github.sha }}
+          path: |
+            android/proof/
+            android/app/build/reports/
+            android/app/build/test-results/
+          if-no-files-found: error
