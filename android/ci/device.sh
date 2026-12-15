@@ -31,21 +31,45 @@ adb() { "$adb_bin" "$@"; }
   -accel on > proof/emulator.log 2>&1 &
 emu=$!
 cleanup() {
-  adb logcat -d -t 1200 > proof/logcat.log 2>&1 || true
-  adb exec-out run-as app.umi.folio tar cf - -C cache proof > proof/screens.tar || true
-  if [[ -s proof/screens.tar ]]; then
-    tar xf proof/screens.tar || true
+  local status=$?
+  trap - EXIT
+  timeout 20 "$adb_bin" logcat -d -t 1200 > proof/logcat.log 2>&1 || true
+  # A non-PTY shell uses adb's separate stdout/stderr streams. Never pass an
+  # error message or partial capture to tar extraction.
+  if timeout 30 "$adb_bin" shell -T run-as app.umi.folio tar cf - -C cache proof \
+      > proof/screens.tar.tmp 2> proof/screens-capture.log &&
+      tar -tf proof/screens.tar.tmp > proof/screens-files.log 2>> proof/screens-capture.log &&
+      tar --no-same-owner -xf proof/screens.tar.tmp 2>> proof/screens-capture.log; then
+    mv proof/screens.tar.tmp proof/screens.tar
+  else
+    rm -f proof/screens.tar.tmp
+    echo 'Device screenshot archive could not be retrieved; see proof/screens-capture.log' >&2
+    if (( status == 0 )); then status=1; fi
   fi
-  adb emu kill || true
+  timeout 10 "$adb_bin" emu kill || kill "$emu" 2>/dev/null || true
   wait "$emu" || true
+  exit "$status"
 }
 trap cleanup EXIT
-timeout 150 adb wait-for-device
+# timeout executes a binary, not the adb() Bash helper.
+timeout 150 "$adb_bin" wait-for-device |& tee proof/adb-connect.log
+adb get-state | tee -a proof/adb-connect.log
+boot_complete=
 for i in {1..120}; do
-  [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] && break
+  if ! kill -0 "$emu" 2>/dev/null; then
+    echo 'Emulator exited before Android boot completed; see proof/emulator.log' >&2
+    exit 1
+  fi
+  if boot_complete="$(timeout 10 "$adb_bin" shell getprop sys.boot_completed | tr -d '\r')" &&
+      [[ "$boot_complete" == 1 ]]; then
+    break
+  fi
   sleep 2
 done
-test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+if [[ "$boot_complete" != 1 ]]; then
+  echo 'Timed out waiting for Android boot; see proof/emulator.log' >&2
+  exit 1
+fi
 adb shell input keyevent 82
 adb shell cmd connectivity airplane-mode enable
 adb shell svc wifi disable
@@ -66,15 +90,18 @@ adb shell ip route > proof/routes.log
 if grep -q '^default ' proof/routes.log; then echo 'Unexpected default route'; exit 1; fi
 adb shell getprop ro.build.fingerprint | tee proof/aosp.log
 echo "airplane_mode_on=1; no Play services; no IPv4 default route" | tee -a proof/aosp.log
-adb install -t app/build/outputs/apk/debug/app-debug.apk
-adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell am start -W -n app.umi.folio/.DeskActivity | tee proof/first-launch.log
+adb install -t app/build/outputs/apk/debug/app-debug.apk |& tee proof/install-app.log
+adb install -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk |& tee proof/install-tests.log
+grep -Fxq 'Success' proof/install-app.log
+grep -Fxq 'Success' proof/install-tests.log
+adb shell am start -W -n app.umi.folio/.DeskActivity |& tee proof/first-launch.log
+grep -Eq '^Status: ok[[:space:]]*$' proof/first-launch.log
 sleep 2
 adb exec-out screencap -p > proof/00-launch.png
 run() {
   local name="$1" testclass="$2"
   adb shell am instrument -w -e class "app.umi.folio.$testclass" \
-    app.umi.folio.test/androidx.test.runner.AndroidJUnitRunner | tee "proof/$name.log"
+    app.umi.folio.test/androidx.test.runner.AndroidJUnitRunner |& tee "proof/$name.log"
   grep -Eq 'OK \([1-9][0-9]* tests?\)' "proof/$name.log"
 }
 run offline 'JourneyTest#offline'
