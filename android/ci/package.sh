@@ -20,7 +20,11 @@ unzip -Z1 "$apk" > proof/files.log
 grep -E '^lib/.+\.so$' proof/files.log | tee proof/abi.log
 grep -q '^lib/arm64-v8a/' proof/abi.log
 grep -q '^lib/x86_64/' proof/abi.log
-grep -Ei '^assets/.*(ocr|text|model|\.tflite)' proof/files.log | tee proof/models.log
+grep -E '^assets/mlkit-google-ocr-models/' proof/files.log | tee proof/models.log
+grep -q '/Hani_ctc/optical/conv_model.fb$' proof/models.log
+grep -q '/Latn_ctc/optical/conv_model.fb$' proof/models.log
+grep -q '/taser_tflite_gocrchinese_and_latin_mbv2_aksara_layout_gcn_mobile_engine.binarypb$' proof/models.log
+grep -q '/taser_tflite_gocrlatin_mbv2_scriptid_aksara_layout_gcn_mobile_engine.binarypb$' proof/models.log
 grep -F 'com.google.mlkit:text-recognition-chinese:16.0.1' proof/dependencies.log
 grep -F 'com.google.mlkit:text-recognition:16.0.1' proof/dependencies.log
 "$tools/zipalign" -c -P 16 -v 4 "$apk" > proof/alignment.log

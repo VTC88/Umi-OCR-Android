@@ -20,6 +20,8 @@ class PageSurface(
     private val view = if (trimming) Viewport() else leaf.position
     private val plain = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val marker = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val drawRect = RectF()
+    private val paperRect = RectF()
     private val d = resources.displayMetrics.density
     private val main = Handler(Looper.getMainLooper())
     private var tile: Bitmap? = null
@@ -36,10 +38,14 @@ class PageSurface(
     private val scale get() = initial * view.zoom
     private fun x(px: Float) = view.sourceX(px, scale, area)
     private fun y(py: Float) = view.sourceY(py, scale, area)
-    private fun rect(b: Box) = RectF(
-        (b.l-area.l)*scale + view.x, (b.t-area.t)*scale + view.y,
-        (b.r-area.l)*scale + view.x, (b.b-area.t)*scale + view.y
-    )
+    private fun rect(b: Box, out: RectF = drawRect): RectF {
+        val ratio = scale
+        out.set(
+            (b.l-area.l)*ratio + view.x, (b.t-area.t)*ratio + view.y,
+            (b.r-area.l)*ratio + view.x, (b.b-area.t)*ratio + view.y
+        )
+        return out
+    }
     private fun clamp() {
         fun align(offset: Float, space: Float) =
             if (space > 0) space/2f else offset.coerceIn(space, 0f)
@@ -136,6 +142,7 @@ class PageSurface(
             val hit = rows.indices.filter { rows[it].box.includes(x(e.x), y(e.y)) }
                 .minByOrNull { abs(rows[it].box.cy - y(e.y)) } ?: return true
             if (!leaf.picked.remove(hit)) leaf.picked.add(hit)
+            performClick()
             changed()
             return true
         }
@@ -159,6 +166,12 @@ class PageSurface(
         if (leaf.picked.isNotEmpty()) leaf.hasSelected = true
         invalidate()
         selectionChanged()
+    }
+
+    override fun performClick(): Boolean {
+        // Emit the standard accessibility click event for an actual confirmed line tap.
+        super.performClick()
+        return true
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -228,7 +241,7 @@ class PageSurface(
 
     override fun onDraw(c: Canvas) {
         if (scale <= 0) return
-        val surface = rect(area)
+        val surface = rect(area, paperRect)
         marker.color = Color.WHITE
         c.drawRect(surface, marker)
         tileArea?.let { loc -> tile?.let { c.drawBitmap(it, null, rect(loc), plain) } }
@@ -263,7 +276,7 @@ class PageSurface(
             }
         }
         selection?.let {
-            val r = RectF(it).apply { sort() }
+            val r = drawRect.apply { set(it); sort() }
             marker.color = 0x307DEAD0
             c.drawRect(r,marker)
             edge(c,r,0xffF06840.toInt(),2f)

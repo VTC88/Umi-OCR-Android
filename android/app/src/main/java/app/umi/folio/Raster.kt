@@ -68,11 +68,18 @@ private inline fun <T> File.pdf(run: (PdfRenderer) -> T): T {
 }
 
 /** Parsing scans only dimensions and headers, never a full-size decoded bitmap. */
-data class Source(
-    val file: File, val orientation: Orientation, val page: Int = -1, val scale: Float = 1f
+class Source private constructor(
+    val file: File,
+    val orientation: Orientation,
+    private val pdfPage: PdfPage?
 ) {
+    /** Images cannot carry a PDF page index. A PDF cannot be built with a sentinel. */
+    constructor(file: File, orientation: Orientation) : this(file, orientation, null)
+
+    private data class PdfPage(val index: Int, val scale: Float)
+
     val full get() = orientation.paper
-    val isPdf get() = page >= 0
+    val isPdf get() = pdfPage != null
 
     companion object {
         fun pages(file: File): Int {
@@ -90,13 +97,14 @@ data class Source(
             file.inputStream().use { it.read(head) }
             if (head.contentEquals("%PDF-".toByteArray())) {
                 return file.pdf { doc ->
+                    if (i < 0 || i >= doc.pageCount) throw InputProblem("找不到所选的 PDF 页")
                     doc.openPage(i).use { p ->
                         requireSize(p.width, p.height)
                         val s = min(200f / 72, 2304f / p.width)
                         val w = ceil(p.width * s).toInt()
                         val h = ceil(p.height * s).toInt()
                         requireSize(w, h)
-                        Source(file, Orientation(w, h, 1), i, s)
+                        Source(file, Orientation(w, h, 1), PdfPage(i, s))
                     }
                 }
             }
@@ -123,25 +131,27 @@ data class Source(
         val w = (region.w + sample - 1) / sample
         val h = (region.h + sample - 1) / sample
         require(w.toLong() * h <= TILE_PIXELS)
-        return if (isPdf) {
-            file.pdf { renderer ->
-                renderer.openPage(page).use { p ->
-                    val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                    try {
-                        dst.eraseColor(Color.WHITE)
-                        val mx = Matrix().apply {
-                            setScale(scale / sample, scale / sample)
-                            postTranslate(-region.l.toFloat() / sample, -region.t.toFloat() / sample)
-                        }
-                        p.render(dst, null, mx, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        dst
-                    } catch (e: Throwable) {
-                        dst.recycle()
-                        throw e
+        val page = pdfPage ?: return image(region, sample)
+        return file.pdf { renderer ->
+            if (page.index < 0 || page.index >= renderer.pageCount) {
+                throw InputProblem("找不到所选的 PDF 页")
+            }
+            renderer.openPage(page.index).use { p ->
+                val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                try {
+                    dst.eraseColor(Color.WHITE)
+                    val mx = Matrix().apply {
+                        setScale(page.scale / sample, page.scale / sample)
+                        postTranslate(-region.l.toFloat() / sample, -region.t.toFloat() / sample)
                     }
+                    p.render(dst, null, mx, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    dst
+                } catch (e: Throwable) {
+                    dst.recycle()
+                    throw e
                 }
             }
-        } else image(region, sample)
+        }
     }
 
     @Suppress("DEPRECATION")

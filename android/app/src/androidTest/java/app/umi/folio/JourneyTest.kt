@@ -78,8 +78,11 @@ class JourneyTest {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, type)
         }
-        val collection = if (type == "image/png") MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            else MediaStore.Files.getContentUri("external")
+        val collection = when {
+            type == "image/png" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            android.os.Build.VERSION.SDK_INT >= 29 -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            else -> MediaStore.Files.getContentUri("external")
+        }
         val uri = checkNotNull(resolver.insert(collection, values))
         owned.add(uri)
         checkNotNull(resolver.openOutputStream(uri)).use(write)
@@ -235,6 +238,17 @@ class JourneyTest {
                 doc.writeTo(stream)
             } finally { doc.close() }
         }
+        val local = File.createTempFile("invalid-index-", ".pdf", target.cacheDir)
+        try {
+            checkNotNull(target.contentResolver.openInputStream(pdf)).use { input ->
+                local.outputStream().use { input.copyTo(it) }
+            }
+            assertEquals(3, Source.pages(local))
+            for (index in listOf(-1, 3)) {
+                val failure = runCatching { Source.open(local, index) }.exceptionOrNull()
+                assertTrue("Invalid page $index must fail as a handled InputProblem", failure is InputProblem)
+            }
+        } finally { local.delete() }
         val collecting = AtomicBoolean(true)
         val pss = mutableListOf<Long>()
         val sampler = Thread {
