@@ -3,10 +3,31 @@
 set -euo pipefail
 mkdir -p proof
 image='system-images;android-35;default;x86_64'
-sdkmanager --sdk_root="$ANDROID_HOME" emulator "$image"
-echo no | avdmanager create avd -n Folio -k "$image" --force --device pixel_4
+sdk="$(realpath "${ANDROID_HOME:?Android SDK root required}")"
+cli="$sdk/cmdline-tools/folio-22.0/bin"
+emu_bin="$sdk/emulator/emulator"
+adb_bin="$sdk/platform-tools/adb"
+export ANDROID_HOME="$sdk" ANDROID_SDK_ROOT="$sdk"
+export ANDROID_AVD_HOME="${RUNNER_TEMP:?CI runner temp required}/folio-avd"
+mkdir -p "$ANDROID_AVD_HOME"
+{
+  printf 'sdk=%s\nsdkmanager=%s\navdmanager=%s\nemulator=%s\nadb=%s\n' \
+    "$sdk" "$cli/sdkmanager" "$cli/avdmanager" "$emu_bin" "$adb_bin"
+  df -h "$sdk" "$ANDROID_AVD_HOME"
+} | tee proof/sdk-root.log
+"$cli/sdkmanager" --sdk_root="$sdk" emulator "$image" |& tee proof/sdk-image-install.log
+test -x "$emu_bin"
+test -x "$adb_bin"
+package="$sdk/${image//;/\/}/package.xml"
+test -s "$package"
+# Match the path in Android's actual installed package metadata.
+grep -F "$image" "$package" > proof/aosp-sdk-package.log
+printf 'no\n' | "$cli/avdmanager" create avd -n Folio -k "$image" --force --device pixel_4 |& tee proof/avd-create.log
+grep -Eq '^image\.sysdir\.1=system-images/android-35/default/x86_64/?$' \
+  "$ANDROID_AVD_HOME/Folio.avd/config.ini"
 export ANDROID_SERIAL=emulator-5554
-emulator -avd Folio -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader \
+adb() { "$adb_bin" "$@"; }
+"$emu_bin" -avd Folio -port 5554 -no-window -no-snapshot -no-audio -no-boot-anim -gpu swiftshader \
   -accel on > proof/emulator.log 2>&1 &
 emu=$!
 cleanup() {

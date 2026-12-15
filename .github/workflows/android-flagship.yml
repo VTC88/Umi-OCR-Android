@@ -29,11 +29,18 @@ jobs:
           curl --fail --retry 3 -L https://dl.google.com/android/repository/commandlinetools-linux-15859902_latest.zip -o "$RUNNER_TEMP/tools.zip"
           echo "4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583  $RUNNER_TEMP/tools.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/tools.zip" -d "$RUNNER_TEMP/folio-cli"
-          cli="$RUNNER_TEMP/folio-cli/cmdline-tools/bin"
-          echo "$cli" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          "$cli/sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;android-35" "platform-tools" "build-tools;35.0.0"
+          sdk="$(realpath "${ANDROID_HOME:?Android SDK missing on runner}")"
+          # avdmanager discovers its SDK relative to its own launcher, unlike
+          # sdkmanager which accepts an explicit --sdk_root. Keep both in the SDK.
+          mkdir -p "$sdk/cmdline-tools"
+          cli="$sdk/cmdline-tools/folio-22.0"
+          test ! -e "$cli"
+          mv "$RUNNER_TEMP/folio-cli/cmdline-tools" "$cli"
+          {
+            echo "ANDROID_HOME=$sdk"
+            echo "ANDROID_SDK_ROOT=$sdk"
+          } >> "$GITHUB_ENV"
+          "$cli/bin/sdkmanager" --sdk_root="$sdk" "platforms;android-35" "platform-tools" "build-tools;35.0.0"
       - name: Unit tests, APK, lint and test APK
         run: |
           set -euo pipefail
