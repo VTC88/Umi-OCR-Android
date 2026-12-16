@@ -60,6 +60,9 @@ jobs:
           python3 ci/v6/fetch.py "$models" | tee proof/v6-models.log
           ./gradlew -PfolioSlim=true "-PfolioV6Dir=$models" :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --stacktrace --console=plain |& tee proof/slim-build.log
           bash ci/check-release.sh |& tee proof/slim-apk.log
+          cp app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/qingmiao-arm64-unsigned.apk"
+          ./gradlew -PfolioSlim=true -PfolioEmulator=true "-PfolioV6Dir=$models" :app:assembleRelease --stacktrace --console=plain |& tee proof/v6-lab-build.log
+          python3 ci/check-lab-parity.py "$RUNNER_TEMP/qingmiao-arm64-unsigned.apk" app/build/outputs/apk/release/app-release.apk | tee proof/v6-lab-parity.log
       - name: Offline AOSP smoke and screenshots
         timeout-minutes: 22
         run: |

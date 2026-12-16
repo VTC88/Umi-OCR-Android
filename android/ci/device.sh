@@ -120,6 +120,13 @@ check_run offline 'JourneyTest#offline' 1
 check_run barriers 'BarriersTest' 3
 check_run history-archive 'HistoryArchiveTest' 2
 check_run accuracy 'AccuracyTest' 1
+if bash ci/v6-device.sh; then
+  printf 'v6-standalone PASS\n' | tee -a proof/device-gates.log
+else
+  rc=$?
+  printf 'v6-standalone FAILED (exit %s)\n' "$rc" | tee -a proof/device-gates.log >&2
+  failed=1
+fi
 if ! adb shell 'run-as app.umi.folio test -s cache/proof/accuracy.jsonl'; then
   echo 'missing synthetic OCR comparison' | tee -a proof/device-gates.log >&2
   failed=1
