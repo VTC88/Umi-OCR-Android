@@ -1,0 +1,5 @@
+# Byte-exact model metadata and upstream notices; no CRLF conversion.
+app/src/main/assets/ocr/labels.utf8 -text
+app/src/main/assets/ocr/ORT-ThirdPartyNotices.license -text
+gradlew text eol=lf
+ci/**/*.sh text eol=lf

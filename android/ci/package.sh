@@ -27,6 +27,32 @@ grep -q '/taser_tflite_gocrchinese_and_latin_mbv2_aksara_layout_gcn_mobile_engin
 grep -q '/taser_tflite_gocrlatin_mbv2_scriptid_aksara_layout_gcn_mobile_engine.binarypb$' proof/models.log
 grep -F 'com.google.mlkit:text-recognition-chinese:16.0.1' proof/dependencies.log
 grep -F 'com.google.mlkit:text-recognition:16.0.1' proof/dependencies.log
+grep -F 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2' proof/dependencies.log
+for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+  grep -Fxq "lib/$abi/libonnxruntime.so" proof/abi.log
+  grep -Fxq "lib/$abi/libonnxruntime4j_jni.so" proof/abi.log
+done
+python3 - "$apk" <<'PY' | tee proof/accuracy-assets.log
+import hashlib, sys, zipfile
+expected = {
+    'rec-v4.onnx': '48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b',
+    'labels.utf8': '28b2362ad4ab2dc38769aa72feb535e3a9ddb3fd2a7585a05920e6393b1dc7f7',
+}
+with zipfile.ZipFile(sys.argv[1]) as z:
+    names = [p.removeprefix('assets/ocr/') for p in z.namelist() if p.startswith('assets/ocr/')]
+    wanted = [*expected, 'NOTICE.md', 'Apache-2.0.license', 'ORT-LICENSE.license',
+              'ORT-ThirdPartyNotices.license']
+    if sorted(names) != sorted(wanted):
+        raise SystemExit('Missing or unexpected proofreading asset')
+    for name in names:
+        data = z.read('assets/ocr/' + name)
+        sha = hashlib.sha256(data).hexdigest()
+        if not data or name in expected and sha != expected[name]:
+            raise SystemExit('Invalid proofreading asset: ' + name)
+        if name == 'labels.utf8' and len(data.decode('utf-8').split('\n')) != 6623:
+            raise SystemExit('Unexpected alphabet size')
+        print(name, len(data), sha)
+PY
 "$tools/zipalign" -c -P 16 -v 4 "$apk" > proof/alignment.log
 python3 - "$apk" <<'PY' | tee proof/native.log
 import io, struct, sys, zipfile

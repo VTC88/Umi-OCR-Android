@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="1080" android:viewportHeight="1080">
+    <group android:name="mono" android:translateX="180" android:translateY="180">
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="M140 239V199C140 139 173 106 233 106H487C547 106 580 139 580 199V211C473 200 415 255 327 309C309 304 294 297 276 289C306 282 327 256 327 225C327 187 297 157 259 157C221 157 191 187 191 225C191 233 193 241 196 248C178 242 161 239 140 239Z" />
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M94 336H626A20 20 0 0 1 626 376H94A20 20 0 0 1 94 336Z" />
+        <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+            android:pathData="M140 402H580V432C580 458 565 470 527 470H501C369 470 493 614 391 614H233C173 614 140 581 140 521ZM217 439H305A21 21 0 0 1 305 481H217A21 21 0 0 1 217 439ZM375 439H405A21 21 0 0 1 405 481H375A21 21 0 0 1 375 439ZM217 521H339A21 21 0 0 1 339 563H217A21 21 0 0 1 217 521Z" />
+        <path android:fillColor="#FFFFFF"
+            android:pathData="M457 594C464 552 442 497 511 497H555Z" />
+    </group>
+</vector>

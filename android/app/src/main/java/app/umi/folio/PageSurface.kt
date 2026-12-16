@@ -13,11 +13,13 @@ import kotlin.math.*
  */
 class PageSurface(
     context: Context, private val desk: Desk, private val leaf: Leaf,
-    private val trimming: Boolean, private val selectionChanged: () -> Unit
+    private val trimming: Boolean, private val compare: Boolean = false,
+    private val selectionChanged: () -> Unit
 ) : View(context) {
     private val src = requireNotNull(leaf.source)
     private val area = if (trimming) src.full else requireNotNull(leaf.crop)
-    private val view = if (trimming) Viewport() else leaf.position
+    private val view = if (trimming || compare) Viewport() else leaf.position
+    private var focusBox: Box? = null
     private val plain = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val marker = Paint(Paint.ANTI_ALIAS_FLAG)
     private val drawRect = RectF()
@@ -94,8 +96,25 @@ class PageSurface(
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        if (compare) centerProof()
         clamp()
         post(refresh)
+    }
+
+    // Proof view has its own camera. A tap, zoom, or long press must never
+    // affect picked lines, the source view's viewport or clipboard scope.
+    fun focusLine(box: Box?) {
+        focusBox = box
+        centerProof()
+        moved()
+    }
+
+    private fun centerProof() {
+        val b = focusBox ?: return
+        if (width == 0 || height == 0) return
+        view.zoom = min(24*d / b.h, width*.92f / b.w).div(initial).coerceIn(1f, 7f)
+        view.x = width/2f - ((b.l + b.r)/2f - area.l)*scale
+        view.y = height/2f - (b.cy - area.t)*scale
     }
 
     private fun moved() {
@@ -115,6 +134,7 @@ class PageSurface(
     }
 
     private fun zoom(factor: Float, fx: Float, fy: Float) {
+        if (compare) focusBox = null
         val before = view.zoom
         view.zoom = (before * factor).coerceIn(1f, 7f)
         view.x = fx - (fx - view.x) * view.zoom / before
@@ -137,7 +157,7 @@ class PageSurface(
             return true
         }
         override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-            if (multi || trimming || !isAttachedToWindow) return true
+            if (compare || multi || trimming || !isAttachedToWindow) return true
             val rows = leaf.reading?.lines ?: return true
             val hit = rows.indices.filter { rows[it].box.includes(x(e.x), y(e.y)) }
                 .minByOrNull { abs(rows[it].box.cy - y(e.y)) } ?: return true
@@ -147,13 +167,14 @@ class PageSurface(
             return true
         }
         override fun onLongPress(e: MotionEvent) {
-            if (multi || trimming || leaf.reading == null || !isAttachedToWindow) return
+            if (compare || multi || trimming || leaf.reading == null || !isAttachedToWindow) return
             selection = RectF(e.x, e.y, e.x, e.y)
             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             invalidate()
         }
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
             if ((!trimming || grab == 0) && selection == null && !multi) {
+                if (compare) focusBox = null
                 view.x -= dx
                 view.y -= dy
                 moved()
@@ -231,6 +252,23 @@ class PageSurface(
         return true
     }
 
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (view.zoom < 7f) info.addAction(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(zoomIn, "放大图片"))
+        if (view.zoom > 1f) info.addAction(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(zoomOut, "恢复原始比例"))
+    }
+
+    private val zoomIn = generateViewId()
+    private val zoomOut = generateViewId()
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+        if (action != zoomIn && action != zoomOut) return super.performAccessibilityAction(action, arguments)
+        zoom(if (action == zoomIn) 2f else 1/view.zoom, width/2f, height/2f)
+        return true
+    }
+
     private fun edge(c: Canvas, r: RectF, color: Int, thickness: Float) {
         marker.style = Paint.Style.STROKE
         marker.color = color
@@ -245,6 +283,7 @@ class PageSurface(
         marker.color = Color.WHITE
         c.drawRect(surface, marker)
         tileArea?.let { loc -> tile?.let { c.drawBitmap(it, null, rect(loc), plain) } }
+        if (compare) return
         if (trimming) {
             val frame = rect(desk.cropBox ?: area)
             c.save()

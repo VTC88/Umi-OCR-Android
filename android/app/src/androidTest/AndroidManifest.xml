@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Test APK only. Legacy MediaStore writes require broad permissions.
+             Accept the target's existing signature permission AND check its UID
+             and signing identity in the provider. No permission added to Umi. -->
+        <provider
+            android:name="app.umi.folio.JourneyFixtureProvider"
+            android:authorities="${journeyTarget}.test.journey"
+            android:permission="${journeyTarget}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
+            android:exported="true"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

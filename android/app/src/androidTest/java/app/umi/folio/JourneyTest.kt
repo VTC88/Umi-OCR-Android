@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.platform.app.InstrumentationRegistry
@@ -74,6 +75,54 @@ class JourneyTest {
     private fun tap(name: String) = ui {
         val v = find(activity.window.decorView) { it.contentDescription?.toString() == name }
         checkNotNull(v) { "No control: $name" }.performClick()
+    }
+
+    /** Real input events on visible controls. Do not use performClick for the
+     * first-result, inline correction or batch-clipboard acceptance gates. */
+    private fun touch(x: Float, y: Float) {
+        val down = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            try {
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                assertTrue("tap ($x,$y) rejected", inst.uiAutomation.injectInputEvent(event, true))
+            } finally { event.recycle() }
+            SystemClock.sleep(55)
+        }
+    }
+
+    private fun control(name: String) =
+        find(activity.window.decorView) { it.contentDescription?.toString() == name }
+
+    private fun visible(name: String): Rect {
+        val r = Rect()
+        waitFor("visible control $name") {
+            val v = control(name)
+            v?.getGlobalVisibleRect(r) == true && r.width() >= dpOnDevice(47) &&
+                r.height() >= dpOnDevice(47) && v.isShown && v.isEnabled
+        }
+        return r
+    }
+
+    private fun realTap(name: String) {
+        inst.waitForIdleSync()
+        val r = visible(name)
+        touch(r.exactCenterX(), r.exactCenterY())
+    }
+
+    private fun clipboard() = target.getSystemService(ClipboardManager::class.java)
+        .primaryClip?.getItemAt(0)?.text?.toString()
+
+    private fun firstResult() {
+        waitFor("selectable result visible without a view switch") {
+            val list = readerList()
+            val text = list?.let { parent ->
+                find(parent) { it is TextView && it.isTextSelectable && it.text.contains("2026") }
+            }
+            val r = Rect()
+            desk.leaf?.mode == Mode.TYPE && text?.getGlobalVisibleRect(r) == true && r.height() > 0
+        }
+        visible("复制全文")
     }
 
     private fun readerList() =
@@ -131,6 +180,14 @@ class JourneyTest {
 
     private fun saveFixture(name: String, type: String, write: (java.io.OutputStream) -> Unit): Uri {
         val resolver = target.contentResolver
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            val id = java.util.UUID.randomUUID().toString().replace("-", "")
+            val extension = if (type == "image/png") "png" else "pdf"
+            val uri = Uri.parse("content://${target.packageName}.test.journey/$id.$extension")
+            owned.add(uri)
+            checkNotNull(resolver.openOutputStream(uri)).use(write)
+            return uri
+        }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
             put(MediaStore.MediaColumns.MIME_TYPE, type)
@@ -212,6 +269,9 @@ class JourneyTest {
         shot("01-home")
         val sample = picture()
         share(sample)
+        firstResult()
+        shot("02-first-text")
+        tap("原图")
         shot("02-origin")
         val body = checkNotNull(desk.leaf).body.filterNot(Char::isWhitespace)
         assertTrue(body, body.contains("2026") && body.contains("识别") && body.contains("體"))
@@ -246,17 +306,25 @@ class JourneyTest {
         File(evidence,"heading-geometry.log").writeText("touch source=(91,170); selected=" + selected +
             "; blank touch checked at (55,170)\n")
         shot("03-selected")
+        realTap("预览所选")
+        waitFor("preview renders exactly the data that will be copied or shared") {
+            val list = readerList()
+            desk.leaf?.mode == Mode.TYPE && list?.adapter?.itemCount == 1 &&
+                list.let { find(it) { v -> v is TextView && v.isTextSelectable && v.text.toString() == heading.output } } != null
+        }
+        shot("03a-selected-preview")
         tap("复制所选原文 · 1 行")
         val copied = target.getSystemService(ClipboardManager::class.java)
             .primaryClip?.getItemAt(0)?.text?.toString()
         assertEquals(checkNotNull(desk.leaf).output, copied)
         shot("03b-system-copy")
         SystemClock.sleep(6500) // Allow SystemUI's clipboard preview to disappear on its own.
+        tap("原图")
         tap("清除")
         tapFixture(55f,170f)
         SystemClock.sleep(400) // GestureDetector confirms a single tap after its double-tap interval.
         assertTrue(checkNotNull(desk.leaf).picked.isEmpty())
-        tap("排版")
+        tap("文字")
         shot("04-type")
         tap("逐行选")
         shot("05-lines")
@@ -395,7 +463,7 @@ class JourneyTest {
         }
         tap("原图")
         ui { trace("photo-open",readerSnapshot()) }
-        tap("排版")
+        tap("文字")
         var previous = ""
         try {
             waitFor("actual restored reader viewport; expected $before") {
@@ -427,12 +495,130 @@ class JourneyTest {
         assertNotNull(desk.leaves[1].issue)
         ui { desk.index = 1; activity.showRoom() }
         shot("10-recover")
+
+        // Empty first page must not hide the actions for the rest of the batch.
+        ui { desk.start(listOf(bad, sample, tall)) }
+        waitFor("failed first page, then two successful pages") {
+            !desk.busy && desk.leaves.size == 3 && desk.leaves.first().issue != null &&
+                desk.leaves.drop(1).all { it.available }
+        }
+        realTap("合并")
+        shot("10a-partial-batch")
+        val button = inst.uiAutomation.rootInActiveWindow
+            .findAccessibilityNodeInfosByText("合并复制").firstOrNull { it.isClickable && it.isVisibleToUser }
+        val rect = Rect()
+        checkNotNull(button) { "Missing merge button on failed page" }.getBoundsInScreen(rect)
+        assertTrue(rect.height() >= dpOnDevice(47))
+        touch(rect.exactCenterX(), rect.exactCenterY())
+        val merged = desk.leaves.drop(1).joinToString("\n\n") { it.body }
+        waitFor("clipboard contains successful pages in order") { clipboard() == merged }
+
+        share(sample)
+        firstResult()
+        realTap("复制全文")
+        val original = requireNotNull(desk.leaf)
+        waitFor("single-tap body copy") { clipboard() == original.body }
+        SystemClock.sleep(6500) // System clipboard preview may cover controls on some ROMs.
+        // Touch a glyph, not an editor button. Match exact UTF-16 insertion
+        // offset in a later paragraph to catch lost paragraph separators.
+        val point = IntArray(2)
+        var expectedCursor = -1
+        ui {
+            val label = find(checkNotNull(readerList())) {
+                it is TextView && it.isTextSelectable && it.text.contains("识")
+            } as TextView
+            assertTrue(label.getGlobalVisibleRect(Rect()))
+            val text = label.text.toString()
+            val local = text.indexOf("识") + 1
+            expectedCursor = original.body.indexOf("识") + 1
+            val layout = label.layout
+            val line = layout.getLineForOffset(local)
+            label.getLocationOnScreen(point)
+            point[0] += label.totalPaddingLeft + layout.getPrimaryHorizontal(local).toInt()
+            point[1] += label.totalPaddingTop + (layout.getLineTop(line)+layout.getLineBottom(line))/2
+        }
+        touch(point[0].toFloat(), point[1].toFloat())
+        waitFor("touch at correct editor offset with original displayed") {
+            val edit = find(activity.window.decorView) { it is EditText } as? EditText
+            val image = find(activity.window.decorView) { it is PageSurface }
+            original.mode == Mode.EDIT && original.compareBox != null &&
+                edit?.selectionStart == expectedCursor && image?.isShown == true &&
+                image.height > 0 && edit.height > 0
+        }
+        val expectedText = original.body.replaceRange(expectedCursor-1, expectedCursor, "辨")
+        ui {
+            val field = find(activity.window.decorView) { it is EditText } as EditText
+            field.text.replace(expectedCursor-1, expectedCursor, "辨")
+            field.setSelection(expectedCursor)
+        }
+        val corrected = checkNotNull(original.draft)
+        assertEquals(expectedText, corrected)
+        shot("10b-edit-proof")
+        realTap("复制编辑稿")
+        waitFor("inline edit copied without leaving the editor") {
+            clipboard() == corrected && original.mode == Mode.EDIT
+        }
+        SystemClock.sleep(6500) // Wait for system clipboard overlay before touching the bottom bar.
+        realTap("隐藏原图")
+        realTap("显示原图")
+        assertTrue(original.picked.isEmpty())
+        realTap("完成")
+        realTap("裁剪")
+        realTap("去顶栏")
+        realTap("返回")
+        assertSame(original, desk.leaf)
+        assertEquals(corrected, desk.leaf?.body)
+        ui {
+            desk.resume(checkNotNull(original.crop), false)
+            assertTrue(desk.retaking)
+            desk.cancel()
+            assertSame(original, desk.leaf)
+            assertEquals(corrected, original.body)
+        }
+        realTap("裁剪")
+        // Deliberately re-run on blank paper: no text, prior page must survive.
+        ui { desk.cropBox = Box(0, 0, 120, 60) }
+        realTap("取字")
+        waitFor("empty retry returns to the original draft") {
+            !desk.busy && desk.room == Room.READER && desk.leaf === original
+        }
+        assertEquals(corrected, original.body)
+        realTap("裁剪")
+        realTap("去顶栏")
+        realTap("取字")
+        waitFor("new crop keeps accessible version") {
+            !desk.busy && desk.leaf?.previous === original && desk.leaf?.body?.contains("2026") == true
+        }
+        realTap("切换稿件")
+        assertSame(original, desk.leaf)
+        assertEquals(corrected, original.body)
+        shot("10c-restored-version")
+        val full = requireNotNull(original.reading).raw
+        realTap("返回")
+        ui { desk.openNote(original.key) }
+        waitFor("edited history reopens with original but without source pixels") {
+            val saved = desk.leaf
+            desk.room == Room.READER && saved?.key == original.key && saved.source == null &&
+                saved.body == corrected && saved.reading?.raw == full
+        }
+        realTap("查看识别原文")
+        waitFor("history original view") {
+            val p = desk.leaf
+            p?.mode == Mode.ORIGINAL && p.output == full &&
+                find(activity.window.decorView) { it is PageSurface } == null
+        }
+        realTap("复制识别原文")
+        waitFor("clipboard contains the unedited full history original") { clipboard() == full }
+        shot("10d-history-original")
     }
 
     @Test fun night() {
         assertTrue(activity.night())
         shot("11-dark-home")
         share(picture(dark = true))
+        firstResult()
+        shot("12-dark-text")
+        tap("原图")
         shot("12-dark")
         val point = IntArray(2)
         ui {
@@ -447,13 +633,29 @@ class JourneyTest {
         bitmap.recycle()
         assertTrue("original red swatch changed: $color", abs(Color.red(color)-205) < 10 &&
             abs(Color.green(color)-61) < 10 && abs(Color.blue(color)-38) < 10)
-        tap("排版")
+        tap("文字")
         shot("13-dark-type")
     }
 
     @Test fun narrow() {
         shot("14-narrow")
+        visible(if (desk.cropFirst) "选图裁剪" else "选取图片")
+        visible(if (desk.cropFirst) "拍照裁剪" else "拍照")
+        visible("导入 PDF")
+        visible("二维码")
         share(picture())
+        firstResult()
+        visible("编辑")
+        visible("裁剪")
         shot("15-narrow-reader")
+        realTap("编辑")
+        waitFor("narrow editor and original") {
+            val v = find(activity.window.decorView) { it is EditText }
+            val compare = find(activity.window.decorView) { it is PageSurface }
+            v?.isShown == true && v.height >= dpOnDevice(48) && compare?.isShown == true
+        }
+        shot("16-narrow-edit")
+        visible("完成")
+        visible("复制编辑稿")
     }
 }

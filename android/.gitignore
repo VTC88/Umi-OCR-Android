@@ -10,3 +10,11 @@ build/
 *.jks
 captures/
 /proof/
+*.onnx
+*.p12
+*.pem
+*.key
+*.pk8
+*.idsig
+keystore.properties
+signing.properties

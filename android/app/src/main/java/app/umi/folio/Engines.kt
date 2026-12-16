@@ -1,5 +1,6 @@
 package app.umi.folio
 
+import android.content.Context
 import android.graphics.*
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
@@ -18,9 +19,11 @@ import kotlin.math.roundToInt
 interface OcrEngine {
     fun warm()
     fun read(image: Bitmap, latinOnly: Boolean): List<Line>
+    fun readTile(image: Bitmap, latinOnly: Boolean, guard: Guard): List<Line> = read(image, latinOnly)
+    fun endPage() {}
 }
 
-class BundledText : OcrEngine {
+class BundledText(internal val context: Context? = null) : OcrEngine {
     private val zh: TextRecognizer by lazy {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
@@ -70,9 +73,22 @@ class BundledText : OcrEngine {
 
 fun readPage(
     engine: OcrEngine, source: Source, crop: Box, latin: Boolean, guard: Guard,
+    // Used by local accuracy diagnostics to save the primary pass before
+    // native inference. No listener, logging or extra files in production.
+    primaryReady: ((Reading) -> Unit)? = null,
     progress: (Int, Int) -> Unit
+): Reading = try {
+    readStrips(engine, source, crop, latin, guard, primaryReady, progress)
+} finally {
+    engine.endPage()
+}
+
+private fun readStrips(
+    engine: OcrEngine, source: Source, crop: Box, latin: Boolean, guard: Guard,
+    primaryReady: ((Reading) -> Unit)?, progress: (Int, Int) -> Unit
 ): Reading {
     val seam = Seam()
+    val screen = if (source.isPdf || source.full != crop) null else ScreenMargins(crop)
     val parts = strips(crop, tileBudget)
     var characters = 0
     parts.forEachIndexed { index, (bounds, sample) ->
@@ -81,7 +97,12 @@ fun readPage(
         val tile = source.decode(bounds, sample)
         try {
             guard()
-            val input = engine.read(tile, latin)
+            if (screen != null && sample == 1) {
+                screen.scan(bounds, tile.height) { x, pixels ->
+                    tile.getPixels(pixels, 0, 1, x, 0, 1, tile.height)
+                }
+            }
+            val input = engine.readTile(tile, latin, guard)
             guard()
             val limit = Box(0,0,tile.width,tile.height)
             val within = input.mapNotNull {
@@ -123,7 +144,12 @@ fun readPage(
             })
         } finally { tile.recycle() }
     }
-    return Reflow.build(seam.lines).copy(conflicts = seam.conflicts.toList())
+    val reading = Reflow.build(seam.lines)
+    val primary = reading.copy(conflicts = seam.conflicts.toList(), chrome = screen?.find(reading.lines).orEmpty())
+    primaryReady?.invoke(primary)
+    val context = (engine as? BundledText)?.context
+    if (latin || context == null || primary.lines.isEmpty()) return primary
+    return firstPass(context, source, crop, primary, guard)
 }
 
 object Qr {

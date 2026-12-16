@@ -2,16 +2,65 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
 }
+def previewInstall = providers.gradleProperty('folioPreview').orNull == 'true'
+// Keep the preview separate if the previous private signer is not available.
+def layoutPreview = providers.gradleProperty('folioLayoutPreview').orNull == 'true'
+def slim = providers.gradleProperty('folioSlim').orNull == 'true'
+def lab = providers.gradleProperty('folioEmulator').orNull == 'true'
+def v6 = providers.gradleProperty('folioV6').orNull == 'true' || slim
+if (lab && (!slim || providers.gradleProperty('folioArm64Only').orNull == 'true'))
+    throw new GradleException('Emulator is a separate x86_64-only slim build')
+if (v6 && (layoutPreview || previewInstall)) throw new GradleException('Conflicting preview identifiers')
+def targetId = lab ? 'app.umi.qingmiao.lab' : slim ? 'app.umi.qingmiao' :
+    v6 ? 'app.umi.folio.qingmiao.v6' : layoutPreview ? 'app.umi.folio.qingmiao.layout' :
+    (previewInstall ? 'app.umi.folio.qingmiao' : 'app.umi.folio')
 android {
     namespace 'app.umi.folio'
     compileSdk 35
     defaultConfig {
-        applicationId 'app.umi.folio'
+        applicationId = targetId
+        manifestPlaceholders = [journeyTarget: targetId,
+                                launcherName: slim ? '@string/app_name' : v6 ? '轻描·V6' : layoutPreview ? '轻描·排版' : '@string/app_name']
         minSdk 26
         targetSdk 35
-        versionCode 20000
-        versionName '2.0.0'
+        versionCode = slim ? 20100 : v6 ? 20005 : 20003
+        versionName = slim ? '2.1.0' : v6 ? '2.0.5-preview' : (previewInstall || layoutPreview) ? '2.0.3-preview' : '2.0.3'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        // An optional smaller artifact for a known arm64 phone. CI stays universal.
+        if (lab) {
+            ndk { abiFilters 'x86_64' }
+        } else if (slim || providers.gradleProperty('folioArm64Only').orNull == 'true') {
+            ndk { abiFilters 'arm64-v8a' }
+        }
+    }
+    if (slim) {
+        // Never install a debug build under the public release identity.
+        buildTypes.debug.applicationIdSuffix = '.debug'
+        buildTypes.debug.manifestPlaceholders = [journeyTarget: targetId + '.debug']
+        // Lossless Deflate in the single APK. Android extracts native libraries
+        // at install time. V6 weights stay STORE for AssetManager.openFd/mmap.
+        packaging { jniLibs { useLegacyPackaging = true } }
+        buildTypes.release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'slim.pro'
+        }
+    }
+    if (lab) {
+        // Exercise the shrunk, non-debuggable release, not Debug. A disposable
+        // lab certificate signs both test APK and isolated x86_64 target.
+        testBuildType 'release'
+        buildTypes.release.signingConfig = signingConfigs.debug
+        buildTypes.release.testProguardFiles 'lab-tests.pro'
+        sourceSets.androidTest.java.srcDir('src/labAndroidTest/java')
+    }
+    sourceSets.main.java.srcDir(v6 ? 'src/v6/java' : 'src/baseline/java')
+    if (v6) {
+        sourceSets.main.assets.srcDir('src/v6/assets')
+        sourceSets.androidTest.java.srcDir('src/v6AndroidTest/java')
+        sourceSets.androidTest.assets.srcDir('src/v6AndroidTest/assets')
+        sourceSets.test.java.srcDir('src/v6Test/java')
+        androidResources { noCompress += 'onnx' }
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -26,8 +75,125 @@ dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.4.0'
     implementation 'com.google.mlkit:text-recognition:16.0.1'
     implementation 'com.google.mlkit:text-recognition-chinese:16.0.1'
+    implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.23.2'
     implementation 'com.google.zxing:core:3.5.3'
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+    if (lab) androidTestImplementation 'com.google.errorprone:error_prone_annotations:2.18.0'
+}
+
+// Only the immutable recognition model is used, never the code in the wheel.
+// Offline builds can supply the exact same model via -PfolioModel=/path/to/...
+abstract class BundleProofModel extends DefaultTask {
+    @InputFile @Optional @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getLocalModel()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+    @Internal abstract DirectoryProperty getModelCache()
+    @Internal abstract Property<Boolean> getOffline()
+
+    private static String hash(byte[] data) {
+        java.security.MessageDigest.getInstance('SHA-256').digest(data).encodeHex().toString()
+    }
+
+    @TaskAction void bundle() {
+        def digest = '48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b'
+        def cache = modelCache.file(digest + '.onnx').get().asFile
+        def target = destination.file('ocr/rec-v4.onnx').get().asFile
+        byte[] model
+        if (localModel.present || cache.isFile()) {
+            model = localModel.getAsFile().getOrElse(cache).bytes
+        } else {
+            if (offline.get()) throw new GradleException('Missing offline OCR model; use -PfolioModel=<file>')
+            def uri = 'https://files.pythonhosted.org/packages/ba/12/1e5497183bdbe782dbb91bad1d0d2297dba4d2831b2652657f7517bfc6df/rapidocr_onnxruntime-1.4.4-py3-none-any.whl'
+            def connection = new URI(uri).toURL().openConnection()
+            connection.connectTimeout = 30000
+            connection.readTimeout = 90000
+            byte[] archive = connection.inputStream.withCloseable { it.readNBytes(16_000_000) }
+            if (hash(archive) != '971d7d5f223a7a808662229df1ef69893809d8457d834e6373d3854bc1782cbf') {
+                throw new GradleException('Unexpected RapidOCR 1.4.4 archive')
+            }
+            def zip = new java.util.zip.ZipInputStream(new ByteArrayInputStream(archive))
+            try {
+                for (def item = zip.nextEntry; item != null; item = zip.nextEntry) {
+                    if (item.name == 'rapidocr_onnxruntime/models/ch_PP-OCRv4_rec_infer.onnx') {
+                        model = zip.readNBytes(11_000_000)
+                        break
+                    }
+                }
+            } finally {
+                zip.close()
+            }
+        }
+        if (model == null || hash(model) != digest) {
+            throw new GradleException('Missing or invalid PP-OCRv4 model. Retry with -PfolioModel=<verified file>')
+        }
+        if (!localModel.present && !cache.exists()) {
+            cache.parentFile.mkdirs()
+            def tmp = File.createTempFile('rec-', '.tmp', cache.parentFile)
+            try {
+                tmp.bytes = model
+                java.nio.file.Files.move(tmp.toPath(), cache.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { tmp.delete() }
+        }
+        target.parentFile.mkdirs()
+        target.bytes = model
+    }
+}
+
+def offlineModel = gradle.startParameter.offline
+def modelStorage = new File(gradle.gradleUserHomeDir, 'caches/folio-rec')
+def suppliedModel = providers.gradleProperty('folioModel').orNull
+def localFile = suppliedModel ? rootProject.file(suppliedModel) : null
+def bundleProof = tasks.register('bundleProofModel', BundleProofModel) {
+    if (localFile != null) localModel.set(localFile)
+    offline.set(offlineModel)
+    modelCache.set(modelStorage)
+    destination.set(layout.buildDirectory.dir('generated/folio-assets'))
+}
+androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(bundleProof, { it.destination })
+}
+
+// No download, cache fallback or other model when the two exact V6 weights
+// are unavailable. The normal build never runs this task or sees its assets.
+abstract class BundleV6 extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getDetector()
+    @InputFile @PathSensitive(PathSensitivity.NONE) abstract RegularFileProperty getReaderModel()
+    @OutputDirectory abstract DirectoryProperty getDestination()
+
+    private static void verify(byte[] data, int size, String expected) {
+        if (data.length != size ||
+            java.security.MessageDigest.getInstance('SHA-256').digest(data).encodeHex().toString() != expected)
+            throw new GradleException('Missing or invalid pinned PP-OCRv6 input')
+    }
+
+    @TaskAction void bundle() {
+        def folder = destination.dir('ocr').get().asFile
+        folder.mkdirs()
+        byte[] det = detector.get().asFile.bytes
+        byte[] rec = readerModel.get().asFile.bytes
+        verify(det, 1829618, 'f42c0fbd294d95eac1a550e131b277dac97462c8025fa4b6c3cec1b7894bd3d5')
+        verify(rec, 21234383, '6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884')
+        // Cross-checked against ORT's actual UTF-8 metadata. For this pinned
+        // model the last ModelProto field is metadata_props["character"].
+        // Do not pass non-BMP symbols across the modified UTF-8 JNI interface.
+        byte[] labels = java.util.Arrays.copyOfRange(rec, rec.length - 74946, rec.length)
+        verify(labels, 74946, 'f7aa897ca828a4c7c9e2739c30f9161a33306d532f020bcdb91dcfb664a5507e')
+        new File(folder, 'PP-OCRv6_det_tiny.onnx').bytes = det
+        new File(folder, 'PP-OCRv6_rec_small.onnx').bytes = rec
+        new File(folder, 'labels-v6.utf8').bytes = labels
+    }
+}
+
+if (v6) {
+    def models = rootProject.file(providers.gradleProperty('folioV6Dir').get())
+    def bundleV6 = tasks.register('bundleV6', BundleV6) {
+        detector.set(new File(models, 'PP-OCRv6_det_tiny.onnx'))
+        readerModel.set(new File(models, 'PP-OCRv6_rec_small.onnx'))
+        destination.set(layout.buildDirectory.dir('generated/v6-assets'))
+    }
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(bundleV6, { it.destination })
+    }
 }

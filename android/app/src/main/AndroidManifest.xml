@@ -9,7 +9,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/local_only_rules"
         android:icon="@drawable/umi"
-        android:label="@string/app_name"
+        android:label="${launcherName}"
         android:supportsRtl="true"
         android:theme="@style/Folio"
         android:usesCleartextTraffic="false">

@@ -1,6 +1,6 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#102F30" android:pathData="M0,0H108V108H0Z" />
-    <path android:fillColor="#94EAD0" android:pathData="M29,30H44V58Q44,70 54,70Q64,70 64,58V44L79,30V58Q79,83 54,83Q29,83 29,58Z" />
-    <path android:fillColor="#FF865D" android:pathData="M64,28H79L64,42Z" />
-</vector>
+<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@drawable/qm_morning_background" />
+    <foreground android:drawable="@drawable/qm_morning_foreground" />
+    <monochrome android:drawable="@drawable/qm_morning_mono" />
+</adaptive-icon>

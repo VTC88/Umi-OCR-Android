@@ -51,7 +51,7 @@ class DeskActivity : ComponentActivity() {
     private val txt = registerForActivityResult(CreateDocument("text/plain")) { uri ->
         val text = desk.pendingTxt
         desk.pendingTxt = null
-        if (uri != null && text != null) write(uri) { it.write(text.toByteArray(Charsets.UTF_8)) }
+        if (uri != null && text != null) write(uri) { writePages(text, it) }
     }
     private val png = registerForActivityResult(CreateDocument("image/png")) { uri ->
         val image = desk.pendingPng
@@ -122,6 +122,7 @@ class DeskActivity : ComponentActivity() {
         }.getOrDefault(emptyList())
         if (list.isEmpty()) return toast("这次分享没有可读的图片或 PDF")
         if (list.size > MAX_ITEMS) return toast("一次最多接收 100 项")
+        dismiss()
         if (desk.busy || desk.room == Room.CROP) {
             shared = list
             confirm("接收新文件？", "当前任务将停止，已保存的记录仍可查看。", "接收") {
@@ -138,7 +139,7 @@ class DeskActivity : ComponentActivity() {
             when (it) {
                 Change.SCREEN -> showRoom()
                 Change.PROGRESS -> progress?.invoke()
-                Change.INDEX -> if (desk.room == Room.HOME || desk.room == Room.HISTORY) showRoom(false)
+                Change.INDEX -> if (desk.room == Room.HOME || desk.room == Room.HISTORY) controls?.invoke()
                 Change.QR -> controls?.invoke()
             }
         }
@@ -167,6 +168,19 @@ class DeskActivity : ComponentActivity() {
     fun back() {
         when {
             desk.room == Room.HOME -> finish()
+            desk.room == Room.CROP -> desk.abortCrop()
+            desk.room == Room.READER && desk.leaf?.mode == Mode.PROOF -> {
+                if (desk.busy) desk.cancel() else {
+                    desk.leaf?.accepted?.clear()
+                    desk.leaf?.mode = Mode.TYPE
+                    showRoom(false)
+                }
+            }
+            desk.retaking -> desk.cancel()
+            desk.room == Room.READER && desk.leaf?.mode == Mode.ORIGINAL -> {
+                desk.leaf?.mode = Mode.TYPE
+                showRoom(false)
+            }
             desk.room == Room.READER && desk.leaf?.mode == Mode.EDIT -> {
                 desk.leaf?.mode = Mode.TYPE
                 desk.flush()
@@ -185,6 +199,7 @@ class DeskActivity : ComponentActivity() {
         }
         progress = null
         controls = null
+        frame.setBackgroundColor(if (desk.room == Room.READER) ink.paper else ink.desk)
         frame.removeAllViews()
         val main = when (desk.room) {
             Room.HOME -> home()
@@ -221,11 +236,14 @@ class DeskActivity : ComponentActivity() {
         minimumWidth = dp(48)
         gravity = Gravity.CENTER
         pad(if (narrow) 6 else 10, 7)
-        background = ripple(bg)
+        background = ripple(bg, 14)
         if (icon != null) put(Symbol(context, icon, fg), dp(22), dp(22))
         if (name.isNotEmpty()) {
             if (icon != null) gap(7)
-            put(text(name, size, fg, true).apply { gravity = Gravity.CENTER }, WRAP)
+            put(text(name, size, fg, true).apply {
+                gravity = Gravity.CENTER
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, WRAP)
         }
         contentDescription = name
         isFocusable = true
@@ -233,7 +251,10 @@ class DeskActivity : ComponentActivity() {
     }
 
     fun icon(mark: Mark, label: String, run: () -> Unit) =
-        chip("", icon = mark, run = run).apply { contentDescription = label }
+        chip("", icon = mark, run = run).apply {
+            contentDescription = label
+            tooltipText = label
+        }
 
     fun header(title: String, action: View? = null) = row().apply {
         put(icon(Mark.BACK, "返回", ::back), dp(48))
@@ -319,9 +340,9 @@ class DeskActivity : ComponentActivity() {
 
     fun copyText(value: String) {
         if (value.isEmpty()) return toast("当前没有可复制的文字")
-        if (value.toByteArray().size > 240_000) return toast("文字太长，请改用导出 TXT")
+        if (value.toByteArray().size > MAX_CLIP_BYTES) return offerTxt(value)
         try {
-            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Umi", value))
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(getString(R.string.app_name), value))
             frame.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             if (android.os.Build.VERSION.SDK_INT < 33) toast("已复制")
         } catch (_: Exception) { toast("无法复制，请改用导出 TXT") }
@@ -329,7 +350,7 @@ class DeskActivity : ComponentActivity() {
 
     fun shareText(value: String) {
         if (value.isEmpty()) return toast("当前没有可分享的文字")
-        if (value.toByteArray().size > 180_000) return toast("文字太长，请改用导出 TXT")
+        if (value.toByteArray().size > 180_000) return offerTxt(value)
         safeLaunch {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
@@ -338,14 +359,20 @@ class DeskActivity : ComponentActivity() {
         }
     }
 
-    fun saveText(value: String) = safeLaunch {
-        desk.pendingTxt = value
-        txt.launch("Umi-${System.currentTimeMillis()}.txt")
+    private fun offerTxt(value: String) = confirm("文字过长", "超出系统传输限制。可以将当前文字保存为 TXT 文件。", "导出 TXT") {
+        saveText(value)
+    }
+
+    fun saveText(value: String) = savePages(listOf(value))
+
+    fun savePages(pages: List<String>) = safeLaunch {
+        desk.pendingTxt = pages
+        txt.launch("${getString(R.string.app_name)}-${System.currentTimeMillis()}.txt")
     }
 
     fun saveImage(image: Bitmap) = safeLaunch {
         desk.pendingPng = image
-        png.launch("Umi-QR.png")
+        png.launch("${getString(R.string.app_name)}-QR.png")
     }
 
     private fun write(uri: Uri, action: (java.io.OutputStream) -> Unit) {

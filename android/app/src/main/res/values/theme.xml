@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Umi OCR</string>
+    <string name="app_name">轻描</string>
     <style name="Folio" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">#F5F4ED</item>
         <item name="android:colorAccent">#16725F</item>

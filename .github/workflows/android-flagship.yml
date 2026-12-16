@@ -53,6 +53,13 @@ jobs:
           name: Umi-OCR-Android-debug-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+      - name: Verify independent Qingmiao ARM64 release (unsigned)
+        run: |
+          set -euo pipefail
+          models=$(mktemp -d)
+          python3 ci/v6/fetch.py "$models" | tee proof/v6-models.log
+          ./gradlew -PfolioSlim=true "-PfolioV6Dir=$models" :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --stacktrace --console=plain |& tee proof/slim-build.log
+          bash ci/check-release.sh |& tee proof/slim-apk.log
       - name: Offline AOSP smoke and screenshots
         timeout-minutes: 22
         run: |

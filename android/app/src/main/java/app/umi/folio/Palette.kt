@@ -40,21 +40,23 @@ fun Context.ripple(color: Int, r: Int = 26) = RippleDrawable(
 
 class Ink(val dark: Boolean) {
     val desk = Color.parseColor(if (dark) "#101D1D" else "#F5F4ED")
-    val paper = Color.parseColor(if (dark) "#1C3030" else "#FFFEFA")
-    val type = Color.parseColor(if (dark) "#EDF6EF" else "#102F30")
-    val note = Color.parseColor(if (dark) "#AAC0BA" else "#48625F")
+    val paper = Color.parseColor(if (dark) "#152425" else "#FFFEFB")
+    val type = Color.parseColor(if (dark) "#E5EDE9" else "#172E30")
+    val note = Color.parseColor(if (dark) "#B2C5BE" else "#566866")
     val tea = Color.parseColor(if (dark) "#29423F" else "#E2EBE2")
-    val green = Color.parseColor(if (dark) "#93EBCE" else "#126252")
+    val green = Color.parseColor(if (dark) "#91E7CC" else "#126555")
     val band = Color.parseColor(if (dark) "#205B50" else "#A7F0D6")
+    val rule = Color.parseColor(if (dark) "#304140" else "#E2E7E2")
     val seal = Color.parseColor(if (dark) "#FA956C" else "#CB4928")
     val warn = Color.parseColor(if (dark) "#FFA887" else "#A6391F")
-    val cta = Color.parseColor(if (dark) "#99E8CE" else "#102F30")
+    val cta = Color.parseColor(if (dark) "#9DE6CE" else "#103C39")
     val over = Color.parseColor(if (dark) "#0D2824" else "#FCFFFA")
 }
 
-enum class Mark { PHOTO, CAMERA, SCAN, PDF, CLOCK, BACK, MORE, COPY, CLIP, ADD, CROSS, ARROW }
+enum class Mark { PHOTO, CAMERA, SCAN, PDF, CLOCK, BACK, MORE, COPY, CLIP, ADD, CROSS, ARROW, PEN, SHARE, SELECT, EYE_OFF, DOWN, CLOSE, TRASH, QR }
 
 class Symbol(context: Context, private val kind: Mark, private val ink: Int) : View(context) {
+    private val path = Path()
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = ink
         strokeWidth = 1.8f
@@ -65,7 +67,7 @@ class Symbol(context: Context, private val kind: Mark, private val ink: Int) : V
     override fun onDraw(c: Canvas) {
         c.scale(width / 24f, height / 24f)
         fun line(vararg v: Int) {
-            val path = Path()
+            path.reset()
             path.moveTo(v[0].toFloat(), v[1].toFloat())
             for (i in 2 until v.size step 2) path.lineTo(v[i].toFloat(), v[i+1].toFloat())
             c.drawPath(path, p)
@@ -95,6 +97,22 @@ class Symbol(context: Context, private val kind: Mark, private val ink: Int) : V
                 line(9,13,15,13)
                 line(9,17,13,17)
             }
+            Mark.TRASH -> {
+                line(3,6,21,6)
+                line(9,6,9,3,15,3,15,6)
+                line(5,6,6,20,7,21,17,21,18,20,19,6)
+                line(10,10,10,17)
+                line(14,10,14,17)
+            }
+            Mark.QR -> {
+                c.drawRoundRect(3f,3f,10f,10f,1f,1f,p)
+                c.drawRoundRect(14f,3f,21f,10f,1f,1f,p)
+                c.drawRoundRect(3f,14f,10f,21f,1f,1f,p)
+                line(14,14,17,14,17,17,21,17)
+                line(14,18,14,21,17,21)
+                line(21,13,21,14)
+                line(21,20,21,21)
+            }
             Mark.CLOCK -> {
                 c.drawArc(3f,3f,21f,21f,209f,303f,false,p)
                 line(3,4,3,9,8,9)
@@ -110,71 +128,41 @@ class Symbol(context: Context, private val kind: Mark, private val ink: Int) : V
                 line(1,6,18,6,18,23)
                 line(6,1,6,18,23,18)
             }
+            Mark.PEN -> {
+                line(4,20,5,15,17,3,21,7,9,19,4,20)
+                line(14,6,18,10)
+            }
+            Mark.SHARE -> {
+                for ((x,y) in listOf(5 to 12, 18 to 5, 18 to 19)) c.drawCircle(x.toFloat(), y.toFloat(), 3f, p)
+                line(8,11,15,6)
+                line(8,13,15,18)
+            }
+            Mark.SELECT -> {
+                line(3,6,5,8,8,4)
+                line(12,6,21,6)
+                line(3,12,5,14,8,10)
+                line(12,12,21,12)
+                line(3,18,5,20,8,16)
+                line(12,18,21,18)
+            }
+            Mark.EYE_OFF -> {
+                line(3,3,21,21)
+                c.drawPath(path.apply {
+                    reset()
+                    moveTo(6.5f,6.5f)
+                    quadTo(4f,8f,1.5f,12f)
+                    quadTo(8f,22f,16.5f,18f)
+                    moveTo(10f,5f)
+                    quadTo(17f,4f,22.5f,12f)
+                    quadTo(21f,14f,20f,15f)
+                }, p)
+                c.drawArc(9f,9f,15f,15f,45f,180f,false,p)
+            }
+            Mark.DOWN -> line(6,9,12,15,18,9)
+            Mark.CLOSE -> { c.drawCircle(12f,12f,9f,p); line(9,9,15,15); line(9,15,15,9) }
             Mark.ADD -> { line(5,12,19,12); line(12,5,12,19) }
             Mark.CROSS -> { line(6,6,18,18); line(6,18,18,6) }
             Mark.ARROW -> { line(5,19,19,5); line(7,5,19,5,19,17) }
         }
-    }
-}
-
-/** A physical paper stack. No draggable-looking affordance until the real page arrives. */
-class Cover(context: Context, private val ink: Ink) : View(context) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bold = Typeface.create("sans-serif", Typeface.BOLD)
-    private val mono = Typeface.MONOSPACE
-    private val d = resources.displayMetrics.density
-    override fun onDraw(c: Canvas) {
-        val w = width / d
-        val h = height / d
-        c.scale(d, d)
-        fun sheet(turn: Float, color: Int, dy: Float) {
-            c.save()
-            c.rotate(turn, w / 2, h / 2)
-            p.color = color
-            c.drawRoundRect(14f, 14f + dy, w - 14, h - 12 + dy, 13f, 13f, p)
-            c.restore()
-        }
-        sheet(-4f, ink.tea, 2f)
-        sheet(3.4f, if (ink.dark) 0xff2d544d.toInt() else 0xffcbe8d9.toInt(), -2f)
-        sheet(0f, 0x16052626, 3f)
-        sheet(0f, ink.paper, 0f)
-        val margin = 36f
-        p.typeface = mono
-        p.textSize = 10.5f
-        p.color = ink.note
-        p.letterSpacing = .10f
-        c.drawText("UMI  /  OCR", margin, 48f, p)
-        p.letterSpacing = 0f
-        c.drawText("01", w - 56, 48f, p)
-        val size = minOf(context.sp(47f)/d, (w - margin * 2 - 8) / 4.2f, (h - 108) / 2.5f)
-        val base = h / 2 + 6
-        p.typeface = bold
-        p.textSize = size
-        p.color = ink.type
-        c.drawText("从图里", margin, base, p)
-        val second = base + size * 1.16f
-        val end = margin + p.measureText("取一段字")
-        val stroke = Path().apply {
-            moveTo(margin-5, second-size*.54f)
-            lineTo(end+7, second-size*.61f)
-            lineTo(end+2, second+size*.12f)
-            lineTo(margin-8, second+size*.20f)
-            close()
-        }
-        p.color = ink.band
-        c.drawPath(stroke, p)
-        p.color = ink.type
-        c.drawText("取一段字", margin, second, p)
-        p.color = ink.seal
-        c.drawCircle(end+10f, second-1, 4.2f, p)
-        p.typeface = Typeface.DEFAULT
-        p.color = ink.note
-        p.textSize = minOf(context.sp(13f)/d, (w - 98)/13.2f)
-        c.drawText("离线识别  ·  可一次选多张", margin, h - 36, p)
-        p.color = ink.seal
-        p.strokeWidth = 2.2f
-        c.drawLine(w-50, h-37, w-38, h-49, p)
-        c.drawLine(w-49, h-49, w-38, h-49, p)
-        c.drawLine(w-38, h-49, w-38, h-38, p)
     }
 }

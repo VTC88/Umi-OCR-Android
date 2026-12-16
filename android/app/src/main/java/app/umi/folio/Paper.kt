@@ -59,7 +59,14 @@ fun strips(c: Box, pixels: Int = TILE_PIXELS): List<Strip> {
     }
 }
 
-data class Line(val text: String, val box: Box, val clipped: Boolean = false)
+/** The geometry and raw spelling always belong to the first recognizer. */
+data class Line(
+    val text: String, val box: Box, val clipped: Boolean = false,
+    val primary: String? = null
+) {
+    val originalText get() = primary ?: text
+    val refined get() = primary != null && primary != text
+}
 
 /** Only compete across adjacent strips. Geometric agreement is mandatory;
  * repeated text on another baseline or in another column must survive. */
@@ -117,29 +124,147 @@ class Seam {
 data class Reading(
     val lines: List<Line>,
     val breaks: Set<Int>,
-    val conflicts: List<Pair<Line, Line>> = emptyList()
+    val conflicts: List<Pair<Line, Line>> = emptyList(),
+    // A view over the original lines. No deletion, renumbering or change to selection.
+    val chrome: Set<Int> = emptySet(),
+    val layout: Map<Int, RowFlow> = emptyMap()
 ) {
-    val raw by lazy { lines.joinToString("\n") { it.text } }
-    val smart by lazy { text(lines.indices.toSet(), true) }
-    fun text(ids: Set<Int>, merged: Boolean): String = buildString {
+    val refinedCount = lines.count { it.refined }
+    val raw by lazy { lines.joinToString("\n") { it.originalText } }
+    val aligned by lazy { if (refinedCount == 0) raw else lines.joinToString("\n") { it.text } }
+    private data class Typeset(val value: String, val runs: List<TextRun>)
+    private val full by lazy { format(lines.indices.toSet(), true, false) }
+    private val main by lazy { if (chrome.isEmpty()) full else format(lines.indices.toSet() - chrome, true, false) }
+    val smart get() = full.value
+    val rawSmart by lazy { if (refinedCount == 0) smart else format(lines.indices.toSet(), true, true).value }
+    private val bodyRaw by lazy { if (chrome.isEmpty()) aligned else text(lines.indices.toSet() - chrome, false) }
+    fun body(merged: Boolean) = if (merged) main.value else bodyRaw
+    internal fun runs(clean: Boolean) = (if (clean) main else full).runs
+    fun text(ids: Set<Int>, merged: Boolean): String = format(ids, merged, false).value
+
+    // Only the separators are inferred. Derive style runs while writing the
+    // exact string that copy, edit, search, share and TXT all consume.
+    private fun format(ids: Set<Int>, merged: Boolean, original: Boolean): Typeset {
+        val runs = mutableListOf<TextRun>()
+        val text = StringBuilder()
         var last = -2
         for ((i, item) in lines.withIndex()) {
             if (i !in ids) continue
-            if (isNotEmpty()) {
+            val value = if (original) item.originalText else item.text
+            val flow = if (merged) layout[i] else null
+            val lead = flow?.lead ?: Lead.DEFAULT
+            if (text.isNotEmpty()) {
                 when {
-                    !merged -> append('\n')
-                    last != i - 1 || i in breaks -> append("\n\n")
-                    needsSpace(last(), item.text.first()) -> append(' ')
+                    !merged -> text.append('\n')
+                    last != i - 1 || lead == Lead.PARAGRAPH ||
+                        lead == Lead.DEFAULT && i in breaks -> text.append("\n\n")
+                    lead == Lead.LINE -> text.append('\n')
+                    lead == Lead.SPACE || needsSpace(text.last(), value.first()) -> text.append(' ')
                 }
             }
-            append(item.text)
+            val start = text.length
+            text.append(value)
+            if (flow != null && flow.face != Face.BODY) {
+                val prior = runs.lastOrNull()
+                if (prior != null && prior.face == flow.face && last == i - 1 && start - prior.end <= 1)
+                    runs[runs.lastIndex] = prior.copy(end = text.length)
+                else runs += TextRun(start, text.length, flow.face)
+            }
             last = i
         }
+        return Typeset(text.toString(), runs)
     }
 
     private fun needsSpace(a: Char, b: Char): Boolean =
         a !in "-/（([“‘" && b !in ",.?!:;)]，。！？；：、）》”’" &&
             !(a.code > 0x2e7f && b.code > 0x2e7f)
+}
+
+/**
+ * Full-screen phone articles only. A clock alone, an isolated footer number,
+ * and a blank margin are NOT evidence of a toolbar. Require mutually supporting
+ * signals from layout, actual pixels and whole OCR tokens. When in doubt keep it.
+ */
+class ScreenMargins(private val page: Box) {
+    val possible = page.w in 320..2600 && page.h * 10 in page.w * 16..page.w * 26
+    private val rules = sortedSetOf<Int>()
+    private val clock = Regex("""(?:[01]?\d|2[0-3])[:：][0-5]\d""")
+    private val system = Regex("""(?i)\d{1,3}[.,]\d{1,3}(?:[kmg]b/s)?|[kmg]b/s|\d{1,3}[kmg]b/s|[345]g|lte|\d{1,3}%""")
+    private val navigation = Regex("""[‹〈＜<﹤く❮…·•.]{1,3}""")
+    private val counts = Regex("""(?:\d{1,5}(?:\.\d{1,2})?[万萬亿億kKwW]\+?)*\d{0,5}\+?""")
+    private val magnitude = Regex("""\d[万萬亿億kKwW]""")
+    private val counter = Regex("""\d{1,5}(?:\.\d{1,2})?[万萬亿億kKwW]?\+?""")
+
+    // Read a handful of vertical scanlines from the already decoded strip. A
+    // separator must be a thin rule that returns to the same background.
+    fun scan(strip: Box, height: Int, column: (Int, IntArray) -> Unit) {
+        if (!possible || strip.w != page.w || height != strip.h) return
+        val radius = (page.w / 180).coerceIn(3, 10)
+        val votes = IntArray(height)
+        val pixels = IntArray(height)
+        for (k in 1..15) {
+            column(page.w * k / 16, pixels)
+            for (i in radius until height - radius) {
+                val y = strip.t + i
+                if (y * 100 !in page.h * 5..page.h * 14 && y * 100 !in page.h * 82..page.h * 94) continue
+                val a = pixels[i - radius] shr 8 and 255
+                val b = pixels[i + radius] shr 8 and 255
+                val mid = pixels[i] shr 8 and 255
+                if (abs(a - b) <= 8 && (mid < min(a, b) - 5 || mid > max(a, b) + 5)) votes[i]++
+            }
+        }
+        for (i in votes.indices) if (votes[i] >= 13) rules += strip.t + i
+    }
+
+    fun find(lines: List<Line>): Set<Int> {
+        if (!possible || lines.size < 5) return emptySet()
+        val w = page.w
+        val h = page.h
+        if (lines.count { it.box.w >= w * .52 && it.box.cy in h / 7..h * 84 / 100 } < 3) return emptySet()
+        fun token(i: Int) = lines[i].text.filterNot(Char::isWhitespace)
+        val top = lines.indices.filter {
+            val b = lines[it].box
+            b.cy < h * .05 && b.h <= w * .065 && b.w < w * .39 && lines[it].text.length <= 20
+        }
+        val time = top.firstOrNull { lines[it].box.l < w * .33 && clock.matches(token(it)) }
+            ?: return emptySet()
+        val nav = lines.indices.filter {
+            val b = lines[it].box
+            b.cy in h / 20..h / 8 && (b.r < w * .16 || b.l > w * .84) &&
+                b.w < w * .1 && lines[it].text.length <= 4 && navigation.matches(token(it))
+        }
+        val status = top.filter { lines[it].box.l >= w * .42 && system.matches(token(it)) }
+        val bar = rules.firstOrNull { it < h * .14 }
+        val telemetry = status.any { i -> token(i).any(Char::isLetter) }
+        if (!telemetry && (bar == null || nav.none { lines[it].box.b < bar })) return emptySet()
+        val hidden = mutableSetOf(time)
+        if (telemetry) hidden += status
+        if (bar != null) hidden += nav.filter { lines[it].box.b <= bar }
+
+        // A social toolbar requires a stacked identity area left of at least
+        // three aligned counters. A single row of totals is NOT a toolbar.
+        val footer = rules.lastOrNull { it > h * .82 } ?: return hidden
+        val below = lines.indices.filter { lines[it].box.t > footer }
+        val metrics = below.filter {
+            val b = lines[it].box
+            b.l >= w * .44 && b.cy > h * .91 && b.h <= w * .055 &&
+                lines[it].text.length <= 32 && counts.matches(token(it))
+        }
+        val badge = below.filter {
+            val b = lines[it].box
+            b.r < w * .48 && b.w < w * .37 && lines[it].text.length <= 16 &&
+                lines[it].text.none(Char::isDigit)
+        }
+        if (badge.size == 2 && lines[badge.first()].box.b + w * .025 < lines[badge.last()].box.t &&
+            metrics.sumOf { counter.findAll(token(it)).count() } >= 3 &&
+            metrics.sumOf { magnitude.findAll(token(it)).count() } >= 2 &&
+            abs(lines[badge.last()].box.cy - lines[metrics.first()].box.cy) <= w * .08 &&
+            metrics.maxOf { lines[it].box.cy } - metrics.minOf { lines[it].box.cy } < w * .05 &&
+            metrics.maxOf { lines[it].box.r } - metrics.minOf { lines[it].box.l } > w * .23 &&
+            below.size == metrics.size + badge.size
+        ) hidden += below
+        return hidden
+    }
 }
 
 object Reflow {
@@ -152,14 +277,17 @@ object Reflow {
         val typical = all.map { it.box.h }.sorted()[all.size / 2]
         val lines = mutableListOf<Line>()
         val breaks = mutableSetOf<Int>()
+        val layout = mutableMapOf<Int, RowFlow>()
         for (col in columns(all, typical)) {
             val right = col.maxOf { it.box.r }
-            for ((i, n) in col.withIndex()) {
-                if (i == 0 || boundary(col[i - 1], n, right, typical)) breaks += lines.size
-                lines += n
+            // Keep old paragraph barriers for recognition confidence checks.
+            // A visual join alone cannot enable a new spelling adjustment.
+            val legacy = col.indices.filterTo(mutableSetOf()) { i ->
+                i == 0 || boundary(col[i - 1], col[i], right, typical)
             }
+            ArticleLayout.append(col, legacy, bullet, lines, breaks, layout)
         }
-        return Reading(lines, breaks)
+        return Reading(lines, breaks, layout = layout)
     }
 
     // A true gutter needs vertical overlap, not just whitespace between unrelated rows.
@@ -198,7 +326,24 @@ object Reflow {
     private fun boundary(prev: Line, next: Line, right: Int, h: Int): Boolean {
         val a = prev.box
         val b = next.box
-        return b.t - a.b > h * 0.78 || abs(a.h - b.h) > h * 0.38 ||
+        // CJK phone articles use generous line spacing. Measure leading against the
+        // two local glyph heights, not the status bar or a smaller footer. Only a
+        // long line that reaches the margin can wrap into an aligned continuation.
+        val local = (a.h + b.h) / 2
+        val wraps = a.w >= local * 9 && abs(a.l - b.l) <= local * .5 &&
+            abs(a.h - b.h) <= local * .35 && right - a.r <= local * 1.4 &&
+            prev.text.any { it.isHan() } && next.text.any { it.isHan() } &&
+            prev.text.last() !in "。！？；!?.：:" && !prev.clipped && !next.clipped
+        // On a mixed-script line the OCR rectangle can expand for Latin
+        // ascenders/descenders without a change of font or line spacing. Only
+        // relax the height test for two long rows with matching margins.
+        fun mixed(s: String) = s.any { it.isHan() } && s.any { it in 'a'..'z' || it in 'A'..'Z' }
+        val sameMeasure = minOf(a.w,b.w) >= local * 12 && abs(a.l - b.l) <= local * .5 &&
+            abs(a.r - b.r) <= local * .5 && abs(a.h - b.h) <= local * .43 &&
+            b.t >= a.b && b.cy - a.cy <= local * 2 &&
+            !prev.clipped && !next.clipped && (mixed(prev.text) || mixed(next.text))
+        val leading = if (wraps) local * 1.24 else h * .78
+        return b.t - a.b > leading || (!sameMeasure && abs(a.h - b.h) > h * 0.38) ||
             b.t < a.cy || b.l - a.l > h || a.l - b.l > h * 2.6 ||
             right - a.r > h * 2.4 || bullet.containsMatchIn(next.text) ||
             (prev.text.last() in "。！？；!?." && right - a.r > h * .45)
