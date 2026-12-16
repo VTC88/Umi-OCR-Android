@@ -16,6 +16,21 @@ enum class Room { HOME, READER, CROP, HISTORY, QR }
 enum class Mode { PHOTO, TYPE, LINES, EDIT, PROOF, ORIGINAL }
 enum class Change { SCREEN, PROGRESS, INDEX, QR }
 
+internal class DeskObservers {
+    private class Binding(val changed: (Change) -> Unit, val tell: (String) -> Unit)
+    private var active: Binding? = null
+    val changed get() = active?.changed
+    val tell get() = active?.tell
+
+    fun attach(changed: (Change) -> Unit, tell: (String) -> Unit): () -> Unit {
+        val binding = Binding(changed, tell)
+        active = binding
+        // The incoming Activity can start before the outgoing one stops.
+        // A late stop must not disconnect the current window.
+        return { if (active === binding) active = null }
+    }
+}
+
 class Leaf(val mark: Long, val key: String = UUID.randomUUID().toString()) {
     var source: Source? = null
     var crop: Box? = null
@@ -138,8 +153,11 @@ class Desk(private val app: Application, private val engine: OcrEngine) {
     private val root = File(app.cacheDir, "sessions")
     private var folder: File? = null
     @Volatile private var serial = 0L
-    var changed: ((Change) -> Unit)? = null
-    var tell: ((String) -> Unit)? = null
+    private val observers = DeskObservers()
+    private val changed get() = observers.changed
+    internal val tell get() = observers.tell
+    internal fun observe(changed: (Change) -> Unit, tell: (String) -> Unit) =
+        observers.attach(changed, tell)
     var room = Room.HOME
     val leaves = mutableListOf<Leaf>()
     var index = 0

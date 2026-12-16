@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
+import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -161,8 +162,18 @@ class HomeDeleteTest {
             shot("qing-history")
             tap("删除记录", other.text)
             tap("确认删除")
-            visible("还没有取词记录")
+            try {
+                visible("还没有取词记录")
+            } catch (failure: AssertionError) {
+                runCatching { shot("qing-history-delete-failed") }
+                runCatching {
+                    ui { Log.w("FolioHomeDelete", "room=${desk.room}; visibleIndexCount=${desk.history.size}") }
+                    Log.w("FolioHomeDelete", "durableIndexCount=${diskKeys().size}")
+                }
+                throw failure
+            }
             assertTrue(diskKeys().isEmpty())
+            shot("qing-history-empty")
             tap("返回")
             visible("还没有取词记录")
             ui { assertTrue(desk.history.isEmpty()) }

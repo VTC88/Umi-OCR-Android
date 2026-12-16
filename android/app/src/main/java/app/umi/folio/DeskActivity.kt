@@ -24,6 +24,7 @@ class DeskActivity : ComponentActivity() {
     val desk get() = (application as Folio).desk
     val ink by lazy { Ink(night()) }
     private lateinit var frame: FrameLayout
+    private var detachDesk: (() -> Unit)? = null
     var progress: (() -> Unit)? = null
     var controls: (() -> Unit)? = null
     private var sheet: Dialog? = null
@@ -134,15 +135,14 @@ class DeskActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        desk.tell = ::toast
-        desk.changed = {
+        detachDesk = desk.observe(changed = {
             when (it) {
                 Change.SCREEN -> showRoom()
                 Change.PROGRESS -> progress?.invoke()
                 Change.INDEX -> if (desk.room == Room.HOME || desk.room == Room.HISTORY) controls?.invoke()
                 Change.QR -> controls?.invoke()
             }
-        }
+        }, tell = ::toast)
         showRoom(false)
     }
 
@@ -155,8 +155,8 @@ class DeskActivity : ComponentActivity() {
 
     override fun onStop() {
         desk.flush()
-        desk.changed = null
-        desk.tell = null
+        detachDesk?.invoke()
+        detachDesk = null
         super.onStop()
     }
 

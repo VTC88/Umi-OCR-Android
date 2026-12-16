@@ -67,18 +67,19 @@ class BarriersTest {
         }
         waitFor(disk)
         val next = CountDownLatch(1)
+        lateinit var detach: () -> Unit
         ui {
             assertFalse(d.leaves[1].done)
             assertEquals("已改",old.output)
             d.edit(old,"迟到防抖")
-            d.changed = { if (!d.clearing && it == Change.INDEX) next.countDown() }
+            detach = d.observe({ if (!d.clearing && it == Change.INDEX) next.countDown() }, {})
             d.clear()
             d.journal.save(old.mark,old.note())
             d.edit(old,"旧页")
         }
         waitFor(next)
         val closed = CountDownLatch(1)
-        ui { d.journal.closeAfterWrites { closed.countDown() } }
+        ui { detach(); d.journal.closeAfterWrites { closed.countDown() } }
         waitFor(closed)
         val reopened = Journal(app)
         val verified = CountDownLatch(1)
